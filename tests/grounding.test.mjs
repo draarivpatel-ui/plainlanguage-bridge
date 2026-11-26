@@ -413,7 +413,7 @@ test('compound question topics do not become email submission objects', () => {
   const source = 'For questions, email the help desk at office@example.org.';
   const cleanClaims = [
     'Email the help desk with questions about the application forms.',
-    'Email the help desk with questions about registration documents and forms.'
+    'Email the help desk with questions about registration documents.'
   ];
   for (const claim of cleanClaims) assert.equal(findUnsupportedToken(claim, source), null, claim);
   const sentences = splitSentences(source);
@@ -421,8 +421,31 @@ test('compound question topics do not become email submission objects', () => {
   for (const claim of cleanClaims) assert.equal(verifyClaim({ text: claim, source: 1, quote }, sentences).ok, true, claim);
   for (const claim of [
     'Email the help desk your application and questions about the application.',
-    'Email the help desk with your questions and application.'
+    'Email the help desk with your questions and application.',
+    'Email the help desk with questions about registration documents and forms.'
   ]) assert.equal(findUnsupportedToken(claim, source).kind, 'email-context', claim);
+});
+
+test('question topic stripping never swallows conjunctions or attachment directives', () => {
+  const source = 'For questions, email the help desk at office@example.org.';
+  const sentences = splitSentences(source);
+  const quote = 'email the help desk at office@example.org';
+  const quarantinedClaims = [
+    'Email office@example.org with questions about registration and forms attached as PDFs',
+    'Email the help desk your application and questions about the application',
+    'Email the help desk with your questions and application'
+  ];
+  const analysis = {
+    summary: [], deadlines: [], documents: [], contacts: [],
+    actions: quarantinedClaims.map((text) => ({ text, source: 1, quote }))
+  };
+  const r = verifyAnalysis(analysis, sentences);
+  assert.equal(r.verified.actions.length, 0);
+  assert.equal(r.unverified.length, quarantinedClaims.length);
+  assert.deepEqual(r.unverified.map((x) => x.text), quarantinedClaims);
+  assert.ok(r.unverified.every((x) => x.section === 'actions' && x.reason === 'token-not-in-source' && x.token?.kind === 'email-context'));
+  assert.equal(findUnsupportedToken('Email office@example.org with questions attached as a PDF', source).kind, 'email-context');
+  assert.equal(verifyClaim({ text: 'Email the help desk with questions about the application forms', source: 1, quote }, sentences).ok, true);
 });
 
 test('ISO datetime fractions and timezone suffixes stay atomic', () => {
@@ -460,7 +483,23 @@ test('adverbial not yet does not split or lose the exemption', () => {
 
 test('yet splits contrastive clauses but not negated adverbial uses', () => {
   for (const text of [
-    'You are not yet required to bring your passport.',
+    'You are not quite yet required to bring your passport.',
+    'You are not yet required to bring your passport.'
+  ]) {
+    assert.deepEqual(splitClauses(text).map((c) => c.text), [text], text);
+    const quote = text.slice(0, -1);
+    const analysis = {
+      summary: [], deadlines: [], contacts: [],
+      actions: [{ text: 'Bring your passport.', source: 1, quote }],
+      documents: [{ text: 'Passport', source: 1, quote }]
+    };
+    const r = verifyAnalysis(analysis, splitSentences(text));
+    assert.equal(r.verified.actions.length, 0, text);
+    assert.equal(r.verified.documents.length, 0, text);
+    assert.deepEqual(r.unverified.map((x) => x.section).sort(), ['actions', 'documents'], text);
+    assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'), text);
+  }
+  for (const text of [
     'You are never yet required to bring your passport.',
     "You aren't yet required to bring your passport."
   ]) assert.deepEqual(splitClauses(text).map((c) => c.text), [text], text);

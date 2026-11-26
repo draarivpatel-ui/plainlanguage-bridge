@@ -105,10 +105,11 @@ export function splitSentences(text) {
 }
 
 const CLAUSE_CONTRAST = String.raw`(?:but|however|while|although|though|except|pero|sin\s+embargo|aunque)`;
-const CLAUSE_YET = String.raw`[,;]?\s*(?<!\b(?:not|never)\s+)(?<!n't\s+)\byet\b`;
-const CLAUSE_SPLIT_RE = new RegExp(String.raw`${CLAUSE_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'gi');
-const CLAUSE_ANY_BOUNDARY_RE = new RegExp(String.raw`${CLAUSE_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'i');
+const CLAUSE_YET = String.raw`[,;]?\s*\byet\b`;
+const CLAUSE_BOUNDARY_RE = new RegExp(String.raw`${CLAUSE_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'i');
 const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would|due|required|prohibited|closes?|opens?|ends?|starts?|begins?)\b/i;
+const YET_NEGATION_BEFORE_RE = /(?:\b(?:not|never|no|hardly|scarcely)|n't)\b(?:\s+\w+){0,3}\s*$/i;
+const YET_ADVERBIAL_PREDICATE_RE = /^\s+(?:required|needed|necessary|due|mandatory|open|ready|available|accepted|to\b)/i;
 
 function looksLikeClause(fragment) {
   const cleaned = String(fragment || '').replace(/\bdue\s+to\b/ig, ' ').replace(/\bopen flames\b/ig, ' ');
@@ -116,21 +117,49 @@ function looksLikeClause(fragment) {
   return CLAUSE_FINITE_RE.test(cleaned) || words.some((w) => ACTION_WORDS.has(w) || NEGATIVE_STATE.has(w) || POSITIVE_STATE.has(w));
 }
 
-function rightClauseFragment(text, from) {
-  const rest = text.slice(from);
-  const next = CLAUSE_ANY_BOUNDARY_RE.exec(rest);
-  return next ? rest.slice(0, next.index) : rest;
+function clauseBoundaryKind(token) {
+  const t = token.toLowerCase().replace(/\s+/g, ' ');
+  if (t === ';' || t === ',') return t;
+  if (/\byet\b/.test(t)) return 'yet';
+  return t === 'and' ? 'and' : 'contrast';
+}
+
+function isAdverbialYet(text, segmentStart, matchStart, matchEnd) {
+  const before = text.slice(segmentStart, matchStart);
+  const after = text.slice(matchEnd);
+  return YET_NEGATION_BEFORE_RE.test(before) || YET_ADVERBIAL_PREDICATE_RE.test(after);
+}
+
+function nextClauseBoundary(text, from, segmentStart) {
+  let scan = from;
+  while (scan < text.length) {
+    const m = CLAUSE_BOUNDARY_RE.exec(text.slice(scan));
+    if (!m) return null;
+    const index = scan + m.index;
+    const end = index + m[0].length;
+    const kind = clauseBoundaryKind(m[0]);
+    if (kind !== 'yet' || !isAdverbialYet(text, segmentStart, index, end)) {
+      return { index, end, kind: kind === 'yet' ? 'contrast' : kind };
+    }
+    scan = end;
+  }
+  return null;
+}
+
+function rightClauseFragment(text, from, segmentStart) {
+  const next = nextClauseBoundary(text, from, segmentStart);
+  return text.slice(from, next ? next.index : text.length);
 }
 
 function isAndClauseBoundary(text, segmentStart, matchStart, matchEnd) {
   const left = text.slice(segmentStart, matchStart);
-  const right = rightClauseFragment(text, matchEnd);
+  const right = rightClauseFragment(text, matchEnd, segmentStart);
   return looksLikeClause(left) && looksLikeClause(right);
 }
 
 function isCommaClauseBoundary(text, segmentStart, matchStart, matchEnd) {
   const left = text.slice(segmentStart, matchStart);
-  const right = rightClauseFragment(text, matchEnd);
+  const right = rightClauseFragment(text, matchEnd, segmentStart);
   return looksLikeClause(left) && looksLikeClause(right);
 }
 
@@ -167,17 +196,26 @@ export function splitClauses(text) {
     if (e > s) out.push({ text: text.slice(s, e), start: s, end: e });
   };
   let start = 0;
-  CLAUSE_SPLIT_RE.lastIndex = 0;
-  let m;
-  while ((m = CLAUSE_SPLIT_RE.exec(text)) !== null) {
-    const token = m[0].toLowerCase().replace(/\s+/g, ' ');
-    const kind = token === ';' || token === ',' ? token : token === 'and' ? 'and' : 'contrast';
-    const end = clauseBoundaryEnd(text, m.index + m[0].length);
-    if (kind === 'and' && !isAndClauseBoundary(text, start, m.index, end)) continue;
-    if (kind === ',' && !isCommaClauseBoundary(text, start, m.index, end)) continue;
-    if ((kind === 'and' || kind === 'contrast') && !text.slice(start, m.index).trim()) continue;
-    pushRange(start, clauseBoundaryStart(text, start, m.index, kind));
+  let scan = 0;
+  while (scan < text.length) {
+    const m = nextClauseBoundary(text, scan, start);
+    if (!m) break;
+    const end = clauseBoundaryEnd(text, m.end);
+    if (m.kind === 'and' && !isAndClauseBoundary(text, start, m.index, end)) {
+      scan = m.end;
+      continue;
+    }
+    if (m.kind === ',' && !isCommaClauseBoundary(text, start, m.index, end)) {
+      scan = m.end;
+      continue;
+    }
+    if ((m.kind === 'and' || m.kind === 'contrast') && !text.slice(start, m.index).trim()) {
+      scan = m.end;
+      continue;
+    }
+    pushRange(start, clauseBoundaryStart(text, start, m.index, m.kind));
     start = end;
+    scan = end;
   }
   pushRange(start, text.length);
   return out;
@@ -291,13 +329,15 @@ const EMAIL_INQUIRY_RE = /\b(?:for\s+questions|with\s+questions|questions?|help(
 const EMAIL_STRONG_SUBMISSION_RE = /\b(?:submit|turn\s+in|return|deliver|apply|register|entregar|enviar|envie|registrar|inscribirse)\b/;
 const EMAIL_SEND_RE = /\b(?:send|email|mail)\b/;
 const EMAIL_SUBMISSION_OBJECT_RE = /\b(?:applications?|registrations?|forms?|submissions?|documents?|paperwork|permission|solicitud|solicitudes|formularios?|documentos?|registros?)\b/;
-const EMAIL_QUESTION_TOPIC_NOUNS = String.raw`(?:applications?|registrations?|enrollments?|submissions?|permits?|clinics?|forms?|documents?|packets?|paperwork|processes?|requirements?|solicitud|solicitudes|formularios?|documentos?)`;
+const EMAIL_ATTACHMENT_DIRECTIVE_RE = /\b(?:attach(?:ed|ing)?|enclos(?:e|ed|ing)|as\s+a?\s*pdfs?)\b/i;
+const EMAIL_QUESTION_TOPIC_FIRST_NOUNS = String.raw`(?:applications?|registrations?|enrollments?|submissions?|permits?|clinics?|forms?|documents?|packets?|paperwork|solicitud|solicitudes|formularios?|documentos?)`;
+const EMAIL_QUESTION_TOPIC_SECOND_NOUNS = String.raw`(?:forms?|documents?|packets?|paperwork|process(?:es)?|requirements?|formularios?|documentos?)`;
 const EMAIL_QUESTION_TOPIC_STRIP_RE = new RegExp(
   String.raw`\b(?:questions?|inquir(?:y|ies)|preguntas?|help|info(?:rmation)?)\s+` +
-  String.raw`(?:about|regarding|concerning|sobre|on|with)\s+` +
+  String.raw`(?:about|regarding|concerning|sobre|on)\s+` +
   String.raw`(?:the\s+|your\s+|this\s+|these\s+|la\s+|las\s+|el\s+|los\s+)?` +
-  String.raw`${EMAIL_QUESTION_TOPIC_NOUNS}\b(?:\s+(?:and\s+|or\s+|y\s+)?${EMAIL_QUESTION_TOPIC_NOUNS}\b)*`,
-  'g'
+  String.raw`${EMAIL_QUESTION_TOPIC_FIRST_NOUNS}\b(?:\s+${EMAIL_QUESTION_TOPIC_SECOND_NOUNS}\b)?`,
+  'gi'
 );
 
 function emailContextAt(text, at) {
@@ -306,8 +346,9 @@ function emailContextAt(text, at) {
   const withoutQuestionTopics = low.replace(EMAIL_QUESTION_TOPIC_STRIP_RE, ' ');
   const strong = EMAIL_STRONG_SUBMISSION_RE.test(low);
   const sendWithObject = EMAIL_SEND_RE.test(withoutQuestionTopics) && EMAIL_SUBMISSION_OBJECT_RE.test(withoutQuestionTopics);
+  const attachment = EMAIL_ATTACHMENT_DIRECTIVE_RE.test(withoutQuestionTopics);
   return {
-    submission: strong || sendWithObject,
+    submission: strong || sendWithObject || attachment,
     inquiry: EMAIL_INQUIRY_RE.test(low)
   };
 }
