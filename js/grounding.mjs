@@ -105,9 +105,9 @@ export function splitSentences(text) {
 }
 
 const CLAUSE_CONTRAST = String.raw`(?:but|however|while|although|though|except|pero|sin\s+embargo|aunque)`;
-const CLAUSE_PUNCTUATED_YET = String.raw`[,;]\s*yet\b`;
-const CLAUSE_SPLIT_RE = new RegExp(String.raw`${CLAUSE_PUNCTUATED_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'gi');
-const CLAUSE_ANY_BOUNDARY_RE = new RegExp(String.raw`${CLAUSE_PUNCTUATED_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'i');
+const CLAUSE_YET = String.raw`[,;]?\s*(?<!\b(?:not|never)\s+)(?<!n't\s+)\byet\b`;
+const CLAUSE_SPLIT_RE = new RegExp(String.raw`${CLAUSE_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'gi');
+const CLAUSE_ANY_BOUNDARY_RE = new RegExp(String.raw`${CLAUSE_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'i');
 const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would|due|required|prohibited|closes?|opens?|ends?|starts?|begins?)\b/i;
 
 function looksLikeClause(fragment) {
@@ -291,7 +291,14 @@ const EMAIL_INQUIRY_RE = /\b(?:for\s+questions|with\s+questions|questions?|help(
 const EMAIL_STRONG_SUBMISSION_RE = /\b(?:submit|turn\s+in|return|deliver|apply|register|entregar|enviar|envie|registrar|inscribirse)\b/;
 const EMAIL_SEND_RE = /\b(?:send|email|mail)\b/;
 const EMAIL_SUBMISSION_OBJECT_RE = /\b(?:applications?|registrations?|forms?|submissions?|documents?|paperwork|permission|solicitud|solicitudes|formularios?|documentos?|registros?)\b/;
-const EMAIL_QUESTION_TOPIC_STRIP_RE = /\b(?:questions?|inquir(?:y|ies)|preguntas?)\s+(?:about|regarding|concerning|sobre)\s+(?:the\s+|your\s+|la\s+|las\s+|el\s+|los\s+)?(?:applications?|forms?|submissions?|documents?|paperwork|solicitud|solicitudes|formularios?|documentos?)\b/g;
+const EMAIL_QUESTION_TOPIC_NOUNS = String.raw`(?:applications?|registrations?|enrollments?|submissions?|permits?|clinics?|forms?|documents?|packets?|paperwork|processes?|requirements?|solicitud|solicitudes|formularios?|documentos?)`;
+const EMAIL_QUESTION_TOPIC_STRIP_RE = new RegExp(
+  String.raw`\b(?:questions?|inquir(?:y|ies)|preguntas?|help|info(?:rmation)?)\s+` +
+  String.raw`(?:about|regarding|concerning|sobre|on|with)\s+` +
+  String.raw`(?:the\s+|your\s+|this\s+|these\s+|la\s+|las\s+|el\s+|los\s+)?` +
+  String.raw`${EMAIL_QUESTION_TOPIC_NOUNS}\b(?:\s+(?:and\s+|or\s+|y\s+)?${EMAIL_QUESTION_TOPIC_NOUNS}\b)*`,
+  'g'
+);
 
 function emailContextAt(text, at) {
   const piece = clauseAt(String(text || ''), at).text;

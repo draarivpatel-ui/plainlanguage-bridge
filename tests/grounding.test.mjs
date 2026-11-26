@@ -392,7 +392,7 @@ test('contrastive clause connectors split with or without commas', () => {
     const text = `No birth certificate is required${mark} yet bring your student card`;
     assert.deepEqual(splitClauses(text).map((c) => c.text), ['No birth certificate is required', 'bring your student card'], `yet after ${mark}`);
   }
-  assert.deepEqual(splitClauses('No birth certificate is required yet bring your student card').map((c) => c.text), ['No birth certificate is required yet bring your student card']);
+  assert.deepEqual(splitClauses('No birth certificate is required yet bring your student card').map((c) => c.text), ['No birth certificate is required', 'bring your student card']);
 
   const sentences = splitSentences('No birth certificate is required but bring your student card.');
   assert.equal(verifyClaim({ text: 'Bring your birth certificate.', source: 1, quote: 'No birth certificate is required' }, sentences).reason, 'polarity-conflict');
@@ -407,6 +407,22 @@ test('mixed questions and application email claims are quarantined', () => {
   assert.equal(findUnsupportedToken('Email office@example.org with your questions and application.', source).kind, 'email-context');
   assert.equal(findUnsupportedToken('Email the help desk with questions about the application.', source), null);
   assert.equal(findUnsupportedToken('Submit the application to admissions@example.org.', 'Submit the application to admissions@example.org.'), null);
+});
+
+test('compound question topics do not become email submission objects', () => {
+  const source = 'For questions, email the help desk at office@example.org.';
+  const cleanClaims = [
+    'Email the help desk with questions about the application forms.',
+    'Email the help desk with questions about registration documents and forms.'
+  ];
+  for (const claim of cleanClaims) assert.equal(findUnsupportedToken(claim, source), null, claim);
+  const sentences = splitSentences(source);
+  const quote = 'email the help desk at office@example.org';
+  for (const claim of cleanClaims) assert.equal(verifyClaim({ text: claim, source: 1, quote }, sentences).ok, true, claim);
+  for (const claim of [
+    'Email the help desk your application and questions about the application.',
+    'Email the help desk with your questions and application.'
+  ]) assert.equal(findUnsupportedToken(claim, source).kind, 'email-context', claim);
 });
 
 test('ISO datetime fractions and timezone suffixes stay atomic', () => {
@@ -436,6 +452,28 @@ test('adverbial not yet does not split or lose the exemption', () => {
     documents: [{ text: 'Passport', source: 1, quote }]
   };
   const r = verifyAnalysis(analysis, sentences);
+  assert.equal(r.verified.actions.length, 0);
+  assert.equal(r.verified.documents.length, 0);
+  assert.deepEqual(r.unverified.map((x) => x.section).sort(), ['actions', 'documents']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+});
+
+test('yet splits contrastive clauses but not negated adverbial uses', () => {
+  for (const text of [
+    'You are not yet required to bring your passport.',
+    'You are never yet required to bring your passport.',
+    "You aren't yet required to bring your passport."
+  ]) assert.deepEqual(splitClauses(text).map((c) => c.text), [text], text);
+
+  const text = 'A passport is required yet a birth certificate is not required.';
+  assert.deepEqual(splitClauses(text).map((c) => c.text), ['A passport is required', 'a birth certificate is not required.']);
+  const quote = 'a birth certificate is not required';
+  const analysis = {
+    summary: [], deadlines: [], contacts: [],
+    actions: [{ text: 'Bring your birth certificate.', source: 1, quote }],
+    documents: [{ text: 'Birth certificate', source: 1, quote }]
+  };
+  const r = verifyAnalysis(analysis, splitSentences(text));
   assert.equal(r.verified.actions.length, 0);
   assert.equal(r.verified.documents.length, 0);
   assert.deepEqual(r.unverified.map((x) => x.section).sort(), ['actions', 'documents']);
