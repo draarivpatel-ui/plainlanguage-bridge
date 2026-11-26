@@ -15,6 +15,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../scripts/serve.mjs';
+import { validateArtifactsDir, writeArtifactFile } from './artifact-safety.mjs';
 import { SAMPLES } from '../js/samples.mjs';
 import { STRINGS } from '../js/i18n.mjs';
 import { splitSentences } from '../js/grounding.mjs';
@@ -23,12 +24,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const TIMEOUT = Number(process.env.CDP_TIMEOUT_MS || 45000);
 const updateArtifacts = process.argv.includes('--update-artifacts');
-// Validate an optional artifact destination before allocating any scratch directory, so a rejected
-// destination leaves nothing behind.
+// Validate an optional artifact destination before allocating any scratch directory or launching
+// Chrome, so a rejected destination leaves nothing behind.
 const extraDirArg = process.argv.find((a) => a.startsWith('--artifacts-dir='));
-const extraDir = extraDirArg ? path.resolve(extraDirArg.slice('--artifacts-dir='.length)) : null;
-if (extraDir && (extraDir === root || extraDir.startsWith(root + path.sep))) throw new Error('--artifacts-dir must be outside the repository; use --update-artifacts for tracked evidence');
-if (extraDir && !path.isAbsolute(extraDir)) throw new Error('--artifacts-dir must be absolute');
+const extraDir = extraDirArg ? validateArtifactsDir(extraDirArg.slice('--artifacts-dir='.length), { root, cwd: process.cwd() }) : null;
 const tmpRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'plb-audit-'));
 const profileDir = path.join(tmpRoot, 'chrome-profile');
 const tmpArtifacts = path.join(tmpRoot, 'artifacts');
@@ -45,47 +44,10 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? `  (${detail})` : ''}`);
 }
 
-function assertSafeArtifactName(name) {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(name) || path.basename(name) !== name) throw new Error(`unsafe artifact name ${name}`);
-}
-
-function assertNoSymlinkAncestors(dir) {
-  let cur = path.resolve(dir);
-  const chain = [];
-  while (true) {
-    chain.push(cur);
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  for (const part of chain.reverse()) {
-    if (!fs.existsSync(part)) break;
-    const st = fs.lstatSync(part);
-    if (st.isSymbolicLink()) throw new Error(`artifact path has a symlinked ancestor: ${part}`);
-    if (!st.isDirectory()) throw new Error(`artifact path ancestor is not a directory: ${part}`);
-  }
-}
-
-function writeArtifactFile(dir, name, buf, allowOverwrite) {
-  assertSafeArtifactName(name);
-  assertNoSymlinkAncestors(dir);
-  fs.mkdirSync(dir, { recursive: true });
-  assertNoSymlinkAncestors(dir);
-  const dest = path.join(dir, name);
-  if (fs.existsSync(dest)) {
-    const st = fs.lstatSync(dest);
-    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`refusing unsafe artifact destination: ${dest}`);
-    if (!allowOverwrite) throw new Error(`refusing to overwrite existing artifact: ${dest}`);
-  }
-  const tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, buf, { flag: 'wx' });
-  fs.renameSync(tmp, dest);
-}
-
 function saveArtifact(name, buf) {
-  writeArtifactFile(tmpArtifacts, name, buf, false);
-  if (extraDir) writeArtifactFile(extraDir, name, buf, true);
-  if (updateArtifacts) writeArtifactFile(evidenceDir, name, buf, true);
+  writeArtifactFile(tmpArtifacts, name, buf);
+  if (extraDir) writeArtifactFile(extraDir, name, buf);
+  if (updateArtifacts) writeArtifactFile(evidenceDir, name, buf, { overwrite: true });
 }
 
 function freePort() {
@@ -154,8 +116,8 @@ class CDP {
 
 // Saved only to the temp folder (and --artifacts-dir), never to tracked evidence: these show a mocked model.
 function saveTempOnly(name, buf) {
-  writeArtifactFile(tmpArtifacts, name, buf, false);
-  if (extraDir) writeArtifactFile(extraDir, name, buf, true);
+  writeArtifactFile(tmpArtifacts, name, buf);
+  if (extraDir) writeArtifactFile(extraDir, name, buf);
 }
 
 // A fake Chrome Prompt API for the browser check. It returns one set of grounded claims plus invented
@@ -186,6 +148,60 @@ function fakeLanguageModelScript() {
         prompt: async () => (window.__fakeLM === 'hold' ? new Promise((resolve) => { window.__releaseLM = () => resolve(GOOD); }) : window.__fakeLM === 'malformed' ? '{"summary": [ {"text": "unfinished' : GOOD),
         destroy() {}
       })
+    };
+  })();`;
+}
+
+function fakeGroundingProbeScript() {
+  const good = {
+    summary: [],
+    actions: [
+      { text: 'Bring your passport.', source: 1, quote: 'No passport is required' },
+      { text: 'Sign the consent form.', source: 2, quote: "You don't need to sign the consent form" },
+      { text: 'Visit example.school/forma.', source: 4, quote: 'Register at example.school/FormA' },
+      { text: 'Submit the application to office@example.org.', source: 5, quote: 'For questions contact the help desk' }
+    ],
+    deadlines: [{ text: 'The session is on 2026-03-05.', date: '2026-03-05', source: 3, quote: 'The first session is 2026-03-04' }],
+    documents: [],
+    contacts: [],
+    notes: []
+  };
+  return `(() => {
+    const GOOD = ${JSON.stringify(JSON.stringify(good))};
+    window.LanguageModel = {
+      availability: async () => 'available',
+      create: async () => ({ prompt: async () => GOOD, destroy() {} })
+    };
+  })();`;
+}
+
+function endpointProbeModelOutput() {
+  return JSON.stringify({
+    summary: [{ text: 'Bring your student card.', sources: [1] }],
+    actions: [{ text: 'Bring your student card.', source: 1, quote: 'Bring your student card' }],
+    deadlines: [{ text: 'Return the permission form by Friday, May 1.', date: 'May 1', source: 2, quote: 'Return the permission form by Friday, May 1' }],
+    documents: [],
+    contacts: [{ text: 'Office 555-555-0100', source: 3, quote: 'Call the office at 555-555-0100' }],
+    notes: []
+  });
+}
+
+function fakeOllamaFetchScript() {
+  const payload = JSON.stringify({ response: endpointProbeModelOutput() });
+  const tags = JSON.stringify({ models: [{ name: 'localtest' }] });
+  return `(() => {
+    const originalFetch = window.fetch ? window.fetch.bind(window) : null;
+    const payload = ${JSON.stringify(payload)};
+    const tags = ${JSON.stringify(tags)};
+    window.__ollamaCalls = [];
+    window.fetch = async (input, init = {}) => {
+      const url = String(input);
+      if (!/^http:\\/\\/(?:127\\.0\\.0\\.1|localhost):11434\\//.test(url)) {
+        return originalFetch ? originalFetch(input, init) : Promise.reject(new TypeError('fetch unavailable'));
+      }
+      window.__ollamaCalls.push({ url, body: typeof init.body === 'string' ? init.body : '' });
+      const body = url.endsWith('/api/tags') ? tags : payload;
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
     };
   })();`;
 }
@@ -305,6 +321,26 @@ async function main() {
       await cdp.send('Input.insertText', { text: value });
       await sleep(250);
     };
+    const selectOllamaMode = async () => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await click('#mode-ollama');
+        for (let i = 0; i < 20; i += 1) {
+          if (await cdp.eval(`document.getElementById('mode-ollama').checked && document.getElementById('ollama-fields').classList.contains('is-active')`)) return;
+          await sleep(50);
+        }
+      }
+      throw new Error('Ollama mode did not activate');
+    };
+    const connectOllama = async () => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await click('#ollama-connect');
+        for (let i = 0; i < 25; i += 1) {
+          if ((await text('#ollama-status')).startsWith('Connected.')) return;
+          await sleep(100);
+        }
+      }
+      throw new Error(`Ollama mock did not connect: ${await text('#ollama-status')}`);
+    };
     const pickSample = async (id) => {
       await cdp.eval(`(() => { const s = document.getElementById('sample-select'); s.value = ${JSON.stringify(id)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
       await click('#load-sample');
@@ -378,7 +414,11 @@ async function main() {
         const pages = pdfPages(buf);
         if (pages === 1) pdfOk += 1;
         check(`${s.id} (${lang}) prints to exactly 1 US Letter page`, pages === 1, `${pages} pages`);
-        if (s.id === 'immunization-clinic-consent') saveArtifact(`print-${lang}.pdf`, buf);
+        if (s.id === 'immunization-clinic-consent') {
+          const printDom = await cdp.eval(`document.getElementById('print-sheet').innerText`);
+          check(`immunization (${lang}) print DOM keeps full 1:00 p.m. and no null`, printDom.includes('1:00 p.m.') && !printDom.includes('1…') && !/\bnull\b/.test(printDom));
+          saveArtifact(`print-${lang}.pdf`, buf);
+        }
       }
     }
     check('all 16 sample prints are one page', pdfOk === 16, `${pdfOk}/16`);
@@ -435,8 +475,26 @@ async function main() {
       };
     })()`);
     check('a long unbroken form name wraps without pushing the July 30 deadline off the print sheet',
-      longPrint.text.includes('July 30') && longPrint.text.includes('1:00 p.m.') && !/1\s*…/.test(longPrint.text) && longPrint.sheetOverflow <= 1 && longPrint.gridOverflow <= 1 && longPrint.blockOverflows.every((n) => n <= 1), JSON.stringify({ sheet: longPrint.sheetOverflow, grid: longPrint.gridOverflow, blocks: longPrint.blockOverflows }));
+      longPrint.text.includes('July 30') && longPrint.text.includes('1:00 p.m.') && !/1\s*…/.test(longPrint.text) && !/\bnull\b/.test(longPrint.text) && longPrint.sheetOverflow <= 1 && longPrint.gridOverflow <= 1 && longPrint.blockOverflows.every((n) => n <= 1), JSON.stringify({ sheet: longPrint.sheetOverflow, grid: longPrint.gridOverflow, blocks: longPrint.blockOverflows }));
     await cdp.send('Emulation.setEmulatedMedia', { media: '' });
+
+    // Prohibitions become caution rows, never affirmative checkboxes, on screen and in print. Office
+    // closing and workshop end times stay plain dates, not submission deadlines.
+    await pickSample('');
+    await click('#clear-input');
+    await typeInto('#notice-input', 'Do not bring the signed consent form. The counseling office closes at 5:00 p.m. on Friday, August 8. The workshop ends at 4:00 p.m. on Saturday, August 9. Bring your student card.');
+    await analyze();
+    const cautionDom = await cdp.eval(`(() => ({
+      labels: [...document.querySelectorAll('.check-item label')].map((e) => e.textContent),
+      cautions: [...document.querySelectorAll('.caution-item')].map((e) => e.textContent),
+      printText: document.getElementById('print-sheet').innerText,
+      printCheckCount: document.querySelectorAll('#print-sheet .p-check').length,
+      deadlineKindCount: document.querySelectorAll('#results-body .kind-deadline').length,
+      dateKindCount: document.querySelectorAll('#results-body .kind-date').length
+    }))()`);
+    check('prohibited instructions are caution rows, not screen checkboxes', !cautionDom.labels.some((x) => /do not bring|signed consent form/i.test(x)) && cautionDom.cautions.some((x) => /do not bring|not allowed/i.test(x)), JSON.stringify(cautionDom.labels));
+    check('prohibited instructions are caution rows, not print checkboxes', !/Do not \/ avoid[\s\S]*□[\s\S]*Do not bring/i.test(cautionDom.printText) && cautionDom.printText.includes('Do not / avoid'), `printChecks=${cautionDom.printCheckCount}`);
+    check('office closing and workshop end times are not submission deadlines', cautionDom.deadlineKindCount === 0 && cautionDom.dateKindCount >= 2, JSON.stringify({ deadlines: cautionDom.deadlineKindCount, dates: cautionDom.dateKindCount }));
 
     // Flood sample: missing deadline and contact.
     await pickSample('flood-prep');
@@ -512,7 +570,7 @@ async function main() {
     await typeInto('#notice-input', 'Return the permission form by Friday, March 5. Call the office at 555-555-0100.');
 
     // Local model address must be loopback: a remote host is refused before any request.
-    await click('#choice-ollama');
+    await selectOllamaMode();
     for (let i = 0; i < 40 && !(await cdp.eval(`document.getElementById('ollama-fields').classList.contains('is-active')`)); i += 1) await sleep(50);
     await typeInto('#ollama-url', 'http://evil.example.org:11434');
     await click('#ollama-connect');
@@ -524,7 +582,32 @@ async function main() {
     check('a lookalike loopback host is refused in the page', (await text('#ollama-status')) === STRINGS.en['error.not-loopback']);
     await typeInto('#ollama-url', 'http://127.0.0.1:11434');
     await analyze();
-    check('Ollama mode without a model shows an error and no silent baseline result', (await text('#input-error')) === STRINGS.en['error.bad-model'] && !(await cdp.eval(`Boolean(document.getElementById('mode-badge'))`)));
+    check('Ollama mode without a verified endpoint refuses before any request', (await text('#input-error')) === STRINGS.en['error.endpoint-unverified'] && !(await cdp.eval(`Boolean(document.getElementById('mode-badge'))`)));
+
+    // Endpoint invalidation with a fully mocked loopback Ollama service: verify, send, edit the URL,
+    // observe the binding clear, prove analyze refuses before another HTTP request, then reverify.
+    const { identifier: fetchMockId } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: fakeOllamaFetchScript() });
+    await load();
+    await selectOllamaMode();
+    await typeInto('#notice-input', 'Bring your student card. Return the permission form by Friday, May 1. Call the office at 555-555-0100.');
+    await connectOllama();
+    await analyze();
+    const firstCalls = await cdp.eval(`window.__ollamaCalls || []`);
+    check('verified loopback endpoint sends only after connect and model selection', firstCalls.some((c) => c.url === 'http://127.0.0.1:11434/api/tags') && firstCalls.filter((c) => c.url === 'http://127.0.0.1:11434/api/generate').length === 1 && (await cdp.eval(`document.getElementById('ollama-model').value`)) === 'localtest', JSON.stringify(firstCalls));
+    await typeInto('#ollama-url', 'http://localhost:11434');
+    await sleep(350);
+    const cleared = await cdp.eval(`({ status: document.getElementById('ollama-status').textContent, model: document.getElementById('ollama-model').value, options: document.getElementById('ollama-model').options.length })`);
+    const callCountBeforeRefusal = (await cdp.eval(`window.__ollamaCalls || []`)).length;
+    await analyze();
+    const callsAfterRefusal = await cdp.eval(`window.__ollamaCalls || []`);
+    check('editing the endpoint clears the discovered model and verified state', cleared.status === STRINGS.en['ollama.status.idle'] && cleared.model === '' && cleared.options === 1, JSON.stringify(cleared));
+    check('analyze refuses a changed endpoint before any HTTP request', (await text('#input-error')) === STRINGS.en['error.endpoint-unverified'] && callsAfterRefusal.length === callCountBeforeRefusal, `${callCountBeforeRefusal}->${callsAfterRefusal.length}`);
+    await connectOllama();
+    await analyze();
+    const finalCalls = await cdp.eval(`window.__ollamaCalls || []`);
+    check('reverified changed endpoint can send to the newly verified loopback URL', finalCalls.some((c) => c.url === 'http://localhost:11434/api/tags') && finalCalls.filter((c) => c.url === 'http://localhost:11434/api/generate').length === 1, JSON.stringify(finalCalls));
+    await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: fetchMockId });
+    await load();
     await click('input[name=mode][value=baseline]');
 
     // Reduced motion.
@@ -592,6 +675,27 @@ async function main() {
     check('[mocked model] a late response is discarded after the notice changes', !(await cdp.eval(`Boolean(document.getElementById('mode-badge'))`)));
     await cdp.eval(`window.__fakeLM = ''; true`);
     await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: fakeId });
+
+    // ---------- mocked grounding edge cases ----------
+    const { identifier: groundingProbeId } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: fakeGroundingProbeScript() });
+    await load();
+    await click('#mode-browser');
+    await typeInto('#notice-input', `No passport is required for the workshop.
+You don't need to sign the consent form.
+The first session is 2026-03-04 and the second session is 2026-04-05.
+Register at example.school/FormA.
+For questions contact the help desk at office@example.org.
+Bring your student card.`);
+    await analyze();
+    const groundingProbe = await cdp.eval(`(() => ({
+      unverified: document.querySelectorAll('#unverified-panel li').length,
+      quarantine: document.getElementById('unverified-panel')?.textContent || '',
+      verifiedText: [...document.querySelectorAll('#results-body .out-block:not(.block-missing)')].map((e) => e.textContent).join(' ')
+    }))()`);
+    check('[mocked model] exemption contradictions are quarantined on the live page', groundingProbe.unverified >= 5 && /Bring your passport/.test(groundingProbe.quarantine) && /Sign the consent form/.test(groundingProbe.quarantine) && !/Bring your passport|Sign the consent form/.test(groundingProbe.verifiedText), `${groundingProbe.unverified} quarantined`);
+    check('[mocked model] fabricated ISO date and wrong-case URL path are quarantined', /2026-03-05/.test(groundingProbe.quarantine) && /example\.school\/forma/.test(groundingProbe.quarantine) && !/2026-03-05|example\.school\/forma/.test(groundingProbe.verifiedText));
+    check('[mocked model] questions-only email cannot become a submission inbox', /Submit the application to office@example\.org/.test(groundingProbe.quarantine) && !/Submit the application to office@example\.org/.test(groundingProbe.verifiedText));
+    await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: groundingProbeId });
 
     // ---------- mobile ----------
     await viewport(390, 844, true);

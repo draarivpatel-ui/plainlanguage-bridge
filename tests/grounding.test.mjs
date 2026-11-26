@@ -272,3 +272,65 @@ test('missing and out-of-range citations are never repaired into verification', 
     assert.equal(r.reason, 'bad-source-index');
   }
 });
+
+test('exemption phrases have negative polarity without a positive reading', () => {
+  const phrases = [
+    'No passport is required.',
+    'No passport documentation is needed.',
+    "You don't need to sign the consent form.",
+    'Students do not need to sign the consent form.',
+    'Students need not sign the consent form.',
+    'It is optional to bring a passport.',
+    'A passport is not required.',
+    'No se requiere pasaporte.',
+    'No hace falta traer pasaporte.',
+    'No es necesario firmar el formulario.'
+  ];
+  for (const phrase of phrases) assert.deepEqual(instructionPolarity(phrase), { positive: false, negative: true }, phrase);
+});
+
+test('"No passport is required" quarantines an affirmative passport instruction', () => {
+  const sentences = splitSentences('No passport is required. Bring your student card.');
+  const r = verifyClaim({ text: 'Bring your passport.', source: 1, quote: 'No passport is required' }, sentences);
+  assert.equal(r.reason, 'polarity-conflict');
+});
+
+test('"You don\'t need to sign" quarantines an affirmative signing instruction', () => {
+  const sentences = splitSentences("You don't need to sign the consent form. Bring your student card.");
+  const r = verifyClaim({ text: 'Sign the consent form.', source: 1, quote: "You don't need to sign the consent form" }, sentences);
+  assert.equal(r.reason, 'polarity-conflict');
+});
+
+test('complete ISO dates are atomic and cannot recombine parts of two dates', () => {
+  const source = 'The first session is 2026-03-04 and the second session is 2026-04-05.';
+  assert.deepEqual([...extractFullDateKeys(source)].sort(), ['2026-3-4', '2026-4-5']);
+  assert.equal(findUnsupportedToken('The session is 2026-03-04.', source), null);
+  assert.deepEqual(findUnsupportedToken('The session is 2026-03-05.', source), { kind: 'date', value: '2026-3-5' });
+});
+
+test('URL host case is insensitive but path query and fragment case are exact', () => {
+  const source = 'Register at HTTPS://EXAMPLE.school/FormA?Type=Consent#Top.';
+  assert.equal(findUnsupportedToken('Register at http://example.school/FormA?Type=Consent#Top.', source), null);
+  for (const changed of [
+    'Register at example.school/forma?Type=Consent#Top.',
+    'Register at example.school/FormA?type=Consent#Top.',
+    'Register at example.school/FormA?Type=Consent#top.'
+  ]) assert.equal(findUnsupportedToken(changed, source).kind, 'url', changed);
+});
+
+test('question and help emails reject submission instructions in English and Spanish', () => {
+  const sources = [
+    'For questions contact Jane at jane@example.org.',
+    'Contact Jane with questions at jane@example.org.',
+    'The help desk is at jane@example.org.',
+    'Para preguntas, escriba a jane@example.org.'
+  ];
+  const claims = [
+    'Submit the application to jane@example.org.',
+    'Send your application to jane@example.org.',
+    'Email the form to jane@example.org.',
+    'Enviar la solicitud a jane@example.org.'
+  ];
+  for (const source of sources) for (const claim of claims) assert.equal(findUnsupportedToken(claim, source).kind, 'email-context', `${claim} / ${source}`);
+  assert.equal(findUnsupportedToken('Submit the application to admissions@example.org.', 'Submit the application to admissions@example.org.'), null);
+});

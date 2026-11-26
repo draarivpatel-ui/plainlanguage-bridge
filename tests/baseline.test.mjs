@@ -5,6 +5,7 @@ import {
   detectTopic, detectMissingInfo, MISSING_KEYS
 } from '../js/baseline-extractor.mjs';
 import { splitSentences, verifyAnalysis, extractCriticalTokens } from '../js/grounding.mjs';
+import { smartClip } from '../js/text-clip.mjs';
 import { readingGrade, countSyllables } from '../js/readability.mjs';
 import { SAMPLES } from '../js/samples.mjs';
 
@@ -207,4 +208,69 @@ test('a negated instruction is not an affirmative checklist item', () => {
   const a = extractBaseline('Do not bring the signed consent form. Bring your student card.', 'en');
   assert.equal(a.actions.some((x) => x.negative && /do not bring/i.test(x.text)), true);
   assert.equal(a.actions.some((x) => !x.negative && /^bring the signed consent form/i.test(x.text)), false);
+});
+
+test('office opening and closing times are never submission deadlines', () => {
+  for (const sentence of [
+    'The counseling office is open 8:00 a.m. to 1:00 p.m. on July 30.',
+    'The counseling office closes at 5:00 p.m. on Friday, August 8.',
+    'The help desk closes at 4:30 p.m. on Friday, August 8.'
+  ]) {
+    const a = extractBaseline(sentence, 'en');
+    assert.equal(a.deadlines.length > 0, true, sentence);
+    assert.equal(a.deadlines.every((d) => d.kind === 'date'), true, sentence);
+  }
+});
+
+test('workshop and session end times are never submission deadlines', () => {
+  for (const sentence of [
+    'The workshop runs 2:00 p.m. to 4:00 p.m. on Saturday, August 8.',
+    'The workshop ends at 4:00 p.m. on Saturday, August 8.',
+    'Register for the workshop that runs until 4:00 p.m. on Saturday, August 8.',
+    'The session closes at 3:00 p.m. on Saturday, August 8.'
+  ]) {
+    const a = extractBaseline(sentence, 'en');
+    assert.equal(a.deadlines.length > 0, true, sentence);
+    assert.equal(a.deadlines.every((d) => d.kind === 'date'), true, sentence);
+  }
+});
+
+test('event end times do not suppress a missing submission deadline', () => {
+  const text = 'Register for the coding workshop. The workshop ends at 4:00 p.m. on Saturday, August 8.';
+  assert.ok(detectMissingInfo(text).includes('deadline'));
+});
+
+test('an explicit registration deadline beside an event end time remains a deadline', () => {
+  const text = 'Register by Friday, August 7 for the workshop. The workshop ends at 4:00 p.m. on Saturday, August 8.';
+  const a = extractBaseline(text, 'en');
+  assert.equal(a.deadlines.some((d) => d.kind === 'deadline' && /August 7/.test(d.text)), true);
+  assert.equal(a.deadlines.some((d) => d.kind === 'date' && /August 8/.test(d.text)), true);
+});
+
+test('prohibited items are extracted as negative caution actions', () => {
+  const a = extractBaseline('Open flames are prohibited at the display. Bring your student card.', 'en');
+  const caution = a.actions.find((x) => /not allowed|prohibited/i.test(x.text));
+  assert.equal(Boolean(caution), true);
+  assert.equal(caution.negative, true);
+  assert.equal(caution.verb, 'avoid');
+});
+
+test('smartClip keeps a complete clock time atomic instead of cutting it to 1…', () => {
+  const source = 'The district will hold a free immunization clinic for students in grades 6 through 12 on Wednesday, August 4, from 8:00 a.m. to 1:00 p.m.';
+  const out = smartClip(source, 130);
+  assert.equal(out.includes('1:00 p.m.'), true);
+  assert.equal(/1\s*…/.test(out), false);
+  assert.equal(out.endsWith('…'), false);
+});
+
+test('smartClip never cuts through a word or time token', () => {
+  const out = smartClip('Return the verylongpermissionformname by Friday, July 30 at 1:00 p.m. sharp.', 45);
+  assert.equal(out.endsWith('…'), true);
+  assert.equal(/1\s*…|1:00\s*…/.test(out), false);
+  assert.equal(!out.includes('verylong') || out.includes('verylongpermissionformname'), true);
+});
+
+test('smartClip keeps a single over-cap unbroken token whole so CSS can wrap it', () => {
+  const token = 'X'.repeat(180);
+  assert.equal(smartClip(token, 130), token);
 });

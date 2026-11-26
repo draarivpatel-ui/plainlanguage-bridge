@@ -175,7 +175,10 @@ textarea { width: 100%; resize: vertical; line-height: 1.5; font-size: 0.98rem; 
 .cite.is-active { background: var(--accent); color: var(--accent-ink); }
 .kind { font-size: 0.8rem; font-weight: 700; padding: 1px 8px; border-radius: 4px; border: 1px solid var(--rule-strong); color: var(--ink); background: var(--paper); }
 .kind-deadline { border-color: var(--bad-ink); color: var(--bad-ink); background: var(--bad-bg); }
+.kind-caution { border-color: var(--warn-rule); color: var(--warn-ink); background: var(--warn-bg); }
 .kind-unverified { border-color: var(--bad-ink); color: var(--bad-ink); background: var(--surface); }
+.caution-item { border-left: 4px solid var(--warn-rule); padding-left: 8px !important; }
+.caution-item .out-text { font-weight: 600; color: var(--warn-ink); }
 
 .block-missing { padding: 14px 16px; border: 2px solid var(--warn-rule); border-radius: 8px; background: var(--warn-bg); color: var(--warn-ink); }
 .block-missing h3, .block-missing h4, .block-missing .meta { color: var(--warn-ink); }

@@ -5,6 +5,7 @@ import {
   listOllamaModels, detectBrowserAI, MODES, MAX_INPUT_CHARS, OLLAMA_DEFAULT_URL, LOOPBACK_HOSTS, MAX_RESPONSE_BYTES
 } from '../js/ai-adapter.mjs';
 import { splitSentences } from '../js/grounding.mjs';
+import { normalizedOllamaEndpoint, verifyOllamaBinding } from '../js/ollama-binding.mjs';
 import { scanPII, redactAllPersonal } from '../js/pii-guard.mjs';
 import { SAMPLES, PRIVACY_DEMO_HEADER } from '../js/samples.mjs';
 import fs from 'node:fs';
@@ -263,6 +264,26 @@ test('listOllamaModels refuses a remote address', async () => {
   const f = fakeFetch(() => jsonResponse({ models: [] }));
   await assert.rejects(listOllamaModels('http://evil.example.org:11434', { fetchImpl: f }), { code: 'not-loopback' });
   assert.equal(f.calls.length, 0);
+});
+
+test('Ollama endpoint normalization binds to the exact rebuilt loopback base', () => {
+  assert.deepEqual(normalizedOllamaEndpoint('http://127.0.0.1:11434/api/generate'), { ok: true, base: 'http://127.0.0.1:11434' });
+  assert.equal(normalizedOllamaEndpoint('http://evil.example.org:11434').code, 'not-loopback');
+});
+
+test('Ollama binding refuses a different loopback spelling until discovery runs again', () => {
+  const connection = { status: 'ok', base: 'http://127.0.0.1:11434', models: ['llama3.2'] };
+  const changed = verifyOllamaBinding('http://localhost:11434', connection, 'llama3.2');
+  assert.equal(changed.ok, false);
+  assert.equal(changed.code, 'endpoint-unverified');
+  assert.equal(verifyOllamaBinding('http://127.0.0.1:11434/', connection, 'llama3.2').ok, true);
+});
+
+test('Ollama binding requires a discovered local model at the verified endpoint', () => {
+  const connection = { status: 'ok', base: 'http://127.0.0.1:11434', models: ['llama3.2'] };
+  assert.equal(verifyOllamaBinding('http://127.0.0.1:11434', connection, '').code, 'bad-model');
+  assert.equal(verifyOllamaBinding('http://127.0.0.1:11434', connection, 'other-model').code, 'bad-model');
+  assert.equal(verifyOllamaBinding('http://127.0.0.1:11434', { ...connection, status: 'idle' }, 'llama3.2').code, 'endpoint-unverified');
 });
 
 // ---------- browser on-device path with a mocked LanguageModel ----------

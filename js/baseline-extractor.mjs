@@ -6,7 +6,7 @@
 // text: in Spanish it writes Spanish labels around the original-language quotes and says so.
 // Its output uses the same schema as a model and goes through the same grounding verifier.
 
-import { splitSentences, MONTHS_EN, MONTHS_ES, WEEKDAYS_EN } from './grounding.mjs';
+import { splitSentences, MONTHS_EN, MONTHS_ES, WEEKDAYS_EN, instructionPolarity } from './grounding.mjs';
 
 const WEEKDAYS_ES_DISPLAY = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 const MONTH_ALT = '(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)';
@@ -17,15 +17,24 @@ const TIME_RE = /\b\d{1,2}(?::\d{2})?\s*(?:a\.m\.|p\.m\.|am\b|pm\b)/i;
 const DEADLINE_CUE = /\b(due|before|no later than|deadline|prior to|last day|closes?|expires?)\b/i;
 const DEADLINE_BY_RE = /\b(?:by|until)\b/i;
 const DEADLINE_ACTION_RE = /\b(submit|return|due|deadline|register|registration|apply|application|sign up|enroll\w*|form|permission|accept\w*)\b/i;
-const OFFICE_HOURS_RE = /\b(?:office|help desk|front desk|services|hours)\b[^.]*\b(?:open|hours|available)\b|\b(?:open|hours)\b[^.]*\b(?:office|help desk|front desk|services)\b/i;
+const EXPLICIT_SUBMISSION_DEADLINE_RE = /\b(?:submit|return|register|apply|sign up|enroll\w*)\b[^.]{0,50}\b(?:by|before|no later than|prior to)\b|\b(?:by|before|no later than|prior to)\b[^.]{0,50}\b(?:submit|return|register|apply|sign up|enroll\w*)\b|\b(?:is|are)\s+due\b|\bdue\s+(?:by|on|before)\b|\bdeadline\b/i;
+const OFFICE_CONTEXT_RE = /\b(?:office|help desk|front desk|services)\b/i;
+const OFFICE_TIME_CUE_RE = /\b(?:open|opens|opened|closes?|closing|hours|available)\b/i;
+const EVENT_CONTEXT_RE = /\b(?:workshop|session|event|clinic|meeting|class|program|fair|conference|open house)\b/i;
+const EVENT_END_CUE_RE = /\b(?:runs?|lasts?|ends?|ending|finishes?|closes?|until)\b/i;
+const CLOCK_RANGE_RE = /\b\d{1,2}(?::\d{2})?\s*(?:a\.m\.|p\.m\.|am|pm)\s*(?:to|until|through|-)\s*\d{1,2}(?::\d{2})?\s*(?:a\.m\.|p\.m\.|am|pm)\b/i;
 
 // A date is a deadline only when a submission-oriented cue supports it. Office or help-desk
-// opening hours and event start dates remain dates, not deadlines.
+// opening and closing hours, and event or workshop end times, remain dates rather than deadlines.
 export function isDeadlineSentence(sentence) {
   const s = String(sentence || '');
   if (!findDates(s).length) return false;
+  if (EXPLICIT_SUBMISSION_DEADLINE_RE.test(s)) return true;
+  const hasClockTime = TIME_RE.test(s) || CLOCK_RANGE_RE.test(s);
+  const officeTime = OFFICE_CONTEXT_RE.test(s) && OFFICE_TIME_CUE_RE.test(s) && (hasClockTime || /\bhours?\b/i.test(s));
+  const eventEndTime = EVENT_CONTEXT_RE.test(s) && EVENT_END_CUE_RE.test(s) && hasClockTime;
+  if (officeTime || eventEndTime) return false;
   if (DEADLINE_CUE.test(s)) return true;
-  if (OFFICE_HOURS_RE.test(s)) return /\b(?:submit|return|due|deadline)\b/i.test(s);
   return DEADLINE_BY_RE.test(s) && DEADLINE_ACTION_RE.test(s);
 }
 
@@ -42,6 +51,8 @@ const IMPERATIVE_RE = new RegExp(String.raw`^(?:please\s+)?(?:also\s+)?(${VERB_A
 const MODAL_RE = new RegExp(String.raw`\b(?:must|should|need to|needs to|are required to|is required to|are asked to|are encouraged to|are urged to|may|can)\s+(?:also\s+)?(${VERB_ALT})\b`, 'i');
 const DUE_RE = /\b(?:is|are)\s+due\b/i;
 const NEGATIVE_RE = /^(?:please\s+)?(?:do not|don't|never)\s+[a-z]+/i;
+const NEGATIVE_MODAL_RE = new RegExp(String.raw`\b(?:do not|don't|never|must not|should not|may not|cannot|can't)\s+(?:also\s+)?(${VERB_ALT})\b`, 'i');
+const PROHIBITION_RE = /\b(?:is|are|remain|remains)\s+(?:strictly\s+)?(?:prohibited|forbidden)\b/i;
 
 const DOC_KEYS = '(?:forms?|records?|certificates?|affidavits?|proof of (?:required\\s+)?[a-z]+|cards?|applications?|plans?|checklists?|utility bill|lease|transcripts?|permission slips?|identification number|important documents)';
 const DOC_RE = new RegExp(String.raw`\b((?:[a-z]+\s){0,3}${DOC_KEYS})\b`, 'gi');
@@ -155,7 +166,7 @@ export function simplifySentence(sentence) {
 export function detectAction(sentence) {
   if (typeof sentence !== 'string') return null;
   const trimmed = sentence.trim();
-  if (NEGATIVE_RE.test(trimmed)) return { verb: 'avoid', es: 'Evitar' };
+  if (NEGATIVE_RE.test(trimmed) || NEGATIVE_MODAL_RE.test(trimmed) || PROHIBITION_RE.test(trimmed)) return { verb: 'avoid', es: 'Evitar' };
   const m = IMPERATIVE_RE.exec(trimmed) || MODAL_RE.exec(trimmed);
   if (!m) return DUE_RE.test(trimmed) ? { verb: 'turn in', es: 'Entregar' } : null;
   const verb = m[1].toLowerCase().replace(/\s+/g, ' ');
@@ -226,7 +237,7 @@ export function extractBaseline(text, lang = 'en', sentences = splitSentences(te
     source: e.s.n,
     quote: quoteOf(e),
     verb: e.action.verb,
-    negative: e.action.verb === 'avoid'
+    negative: e.action.verb === 'avoid' || instructionPolarity(e.s.text).negative
   }));
 
   const deadlines = entries.filter((e) => e.dates.length).map((e) => {

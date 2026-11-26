@@ -4,11 +4,14 @@
 import { t, plural, STRINGS, LANG_NAMES } from './i18n.mjs';
 import { SAMPLES, PRIVACY_DEMO_HEADER, getSample } from './samples.mjs';
 import { scanPII, redactPII, maskValue } from './pii-guard.mjs';
+import { instructionPolarity } from './grounding.mjs';
 import { analyzeNotice, detectBrowserAI, listOllamaModels, validateOllamaUrl, MODES, MAX_INPUT_CHARS } from './ai-adapter.mjs';
+import { verifyOllamaBinding } from './ollama-binding.mjs';
+import { smartClip } from './text-clip.mjs';
 import { runSelfTests } from './selftest.mjs';
 
 const $ = (id) => document.getElementById(id);
-const PRINT_CAPS = { summary: 3, actions: 4, deadlines: 3, documents: 3, contacts: 3, unverified: 2, cited: 5 };
+const PRINT_CAPS = { summary: 3, actions: 4, cautions: 2, deadlines: 3, documents: 3, contacts: 3, unverified: 2, cited: 5 };
 const PRINT_TEXT_MAX = 130;
 
 const state = {
@@ -26,7 +29,8 @@ const state = {
   highlighted: null,
   scanTimer: null,
   runs: 0,
-  requestSeq: 0
+  requestSeq: 0,
+  ollamaSeq: 0
 };
 
 function el(tag, attrs = {}, ...children) {
@@ -191,8 +195,16 @@ function renderOllama() {
   $('ollama-fields').classList.toggle('is-active', state.mode === MODES.OLLAMA);
 }
 
+function clearOllamaVerification() {
+  state.ollamaSeq += 1;
+  state.ollama = { status: 'idle', models: [], base: null, error: null };
+  if (state.result?.mode === MODES.OLLAMA) invalidateResult();
+  renderOllama();
+}
+
 async function connectOllama() {
   const url = $('ollama-url').value;
+  const seq = ++state.ollamaSeq;
   const v = validateOllamaUrl(url);
   if (!v.ok) {
     state.ollama = { status: 'fail', models: [], base: null, error: v.code };
@@ -203,8 +215,10 @@ async function connectOllama() {
   renderOllama();
   try {
     const r = await listOllamaModels(url);
+    if (seq !== state.ollamaSeq) return;
     state.ollama = { status: 'ok', models: r.models, base: r.base, error: null };
   } catch (e) {
+    if (seq !== state.ollamaSeq) return;
     state.ollama = { status: 'fail', models: [], base: null, error: e.code || 'unreachable' };
   }
   renderOllama();
@@ -248,8 +262,26 @@ async function runAnalysis() {
   }
   const acknowledgedPII = state.pii.findings.some((f) => f.context === 'personal');
   state.pii = { findings: scanPII(text).findings, checked: state.pii.checked, unchecked: state.pii.unchecked };
+  let endpointCheck = null;
+  if (state.mode === MODES.OLLAMA) {
+    endpointCheck = verifyOllamaBinding($('ollama-url').value, state.ollama, $('ollama-model').value);
+    if (!endpointCheck.ok) {
+      state.error = { code: endpointCheck.code };
+      renderResults();
+      state.runs += 1;
+      document.documentElement.dataset.runs = String(state.runs);
+      return;
+    }
+  }
   const requestSeq = ++state.requestSeq;
-  const binding = { inputHash: inputHash(text), sampleId: state.sampleId, lang: state.lang };
+  const binding = {
+    inputHash: inputHash(text),
+    sampleId: state.sampleId,
+    lang: state.lang,
+    mode: state.mode,
+    endpoint: endpointCheck ? endpointCheck.base : null,
+    ollamaModel: endpointCheck ? endpointCheck.model : null
+  };
   state.busy = true;
   $('analyze-btn').disabled = true;
   $('analyze-btn').textContent = tr('analyzing');
@@ -257,12 +289,16 @@ async function runAnalysis() {
     const r = await analyzeNotice(text, {
       mode: state.mode,
       lang: state.lang,
-      ollamaUrl: $('ollama-url').value,
-      model: $('ollama-model').value,
+      ollamaUrl: endpointCheck ? endpointCheck.base : $('ollama-url').value,
+      model: endpointCheck ? endpointCheck.model : $('ollama-model').value,
       acknowledgedPII,
       allowDownload: state.mode === MODES.BROWSER
     });
-    const current = inputHash($('notice-input').value) === binding.inputHash && state.sampleId === binding.sampleId && state.lang === binding.lang && state.requestSeq === requestSeq;
+    const endpointCurrent = binding.mode !== MODES.OLLAMA || (() => {
+      const c = verifyOllamaBinding($('ollama-url').value, state.ollama, $('ollama-model').value);
+      return c.ok && c.base === binding.endpoint && c.model === binding.ollamaModel;
+    })();
+    const current = inputHash($('notice-input').value) === binding.inputHash && state.sampleId === binding.sampleId && state.lang === binding.lang && state.mode === binding.mode && state.requestSeq === requestSeq && endpointCurrent;
     if (r.ok && current) {
       state.result = { ...r, sampleId: binding.sampleId, binding, requestSeq };
       state.highlighted = null;
@@ -360,15 +396,27 @@ function renderResults() {
     el('span', { class: 'cites' }, citeButton(item.source), item.corrected ? el('span', { class: 'meta', text: ` (${tr('corrected')})` }) : null));
 
   let checkId = 0;
+  const affirmativeActions = [];
+  const cautionActions = [];
+  for (const a of v.actions) {
+    if (a.negative === true || instructionPolarity(a.text).negative) cautionActions.push(a);
+    else affirmativeActions.push(a);
+  }
   const checklist = el('section', { class: 'out-block', 'aria-labelledby': 'checklist-heading' },
     el('h3', { id: 'checklist-heading', text: tr('checklist.heading') }),
-    section('actions.heading', v.actions, (a) => {
+    section('actions.heading', affirmativeActions, (a) => {
       const id = `act-${checkId += 1}`;
       return el('li', { class: 'check-item' },
         el('input', { type: 'checkbox', id }),
         el('label', { for: id, text: a.text }),
         el('span', { class: 'cites' }, citeButton(a.source)));
     }),
+    ...(cautionActions.length ? [section('avoid.heading', cautionActions, (a) => {
+      const row = itemRow(a, el('span', { class: 'kind kind-caution', text: tr('kind.caution') }));
+      row.classList.add('caution-item');
+      row.dataset.caution = 'true';
+      return row;
+    })] : []),
     section('deadlines.heading', v.deadlines, (d) => itemRow(d, el('span', { class: `kind kind-${d.kind === 'date' ? 'date' : 'deadline'}`, text: tr(d.kind === 'date' ? 'kind.date' : 'kind.deadline') }))),
     section('documents.heading', v.documents, (d) => itemRow(d)),
     section('contacts.heading', v.contacts, (c) => itemRow(c)));
@@ -402,7 +450,7 @@ function renderResults() {
 // ---------- one-page print sheet ----------
 
 function clip(text) {
-  return text.length > PRINT_TEXT_MAX ? `${text.slice(0, PRINT_TEXT_MAX - 1).trimEnd()}…` : text;
+  return smartClip(text, PRINT_TEXT_MAX);
 }
 
 function renderPrint() {
@@ -418,9 +466,16 @@ function renderPrint() {
   const block = (key, items, cap, row) => el('div', { class: 'p-block' }, el('h3', { text: tr(key) }),
     items.length ? list(items, cap, row) : el('p', { class: 'p-none', text: tr('none') }));
   const box = (text, n) => el('li', { class: 'p-check' }, clip(text), ' ', cite(n));
+  const printAffirmativeActions = [];
+  const printCautionActions = [];
+  for (const a of v.actions) {
+    if (a.negative === true || instructionPolarity(a.text).negative) printCautionActions.push(a);
+    else printAffirmativeActions.push(a);
+  }
 
   const printed = el('div', { class: 'p-grid' },
-    block('actions.heading', v.actions, PRINT_CAPS.actions, (a) => box(a.text, a.source)),
+    block('actions.heading', printAffirmativeActions, PRINT_CAPS.actions, (a) => box(a.text, a.source)),
+    ...(printCautionActions.length ? [block('avoid.heading', printCautionActions, PRINT_CAPS.cautions, (a) => el('li', { class: 'p-caution' }, clip(a.text), ' ', cite(a.source)))] : []),
     block('deadlines.heading', v.deadlines, PRINT_CAPS.deadlines, (d) => el('li', {}, el('strong', { text: `${tr(d.kind === 'date' ? 'kind.date' : 'kind.deadline')}: ` }), d.text, ' ', cite(d.source))),
     block('documents.heading', v.documents, PRINT_CAPS.documents, (d) => box(d.text, d.source)),
     block('contacts.heading', v.contacts, PRINT_CAPS.contacts, (c) => el('li', {}, clip(c.text), ' ', cite(c.source))));
@@ -440,7 +495,7 @@ function renderPrint() {
       return el('li', {}, el('span', { class: 'p-cite tabular', text: `S${n} ` }), clip(s ? s.text : ''));
     }), more(citedList.length, PRINT_CAPS.cited)));
 
-  sheet.replaceChildren(
+  sheet.replaceChildren(...[
     el('header', { class: 'p-head' },
       el('h1', { text: `${tr('app.title')}: ${tr('print.title')}` }),
       el('p', { class: 'p-notice', text: sample ? sample.title[state.lang] : tr('print.pasted') })),
@@ -448,7 +503,8 @@ function renderPrint() {
     el('p', { class: 'p-mode' }, el('strong', { text: `${tr('results.mode')}: ` }), modeLabel(r.mode), r.model ? ` (${r.model})` : ''),
     r.mode === MODES.BASELINE && r.lang === 'es' ? el('p', { class: 'p-lang meta', text: tr('results.baselineEs') }) : null,
     summary, printed, missing, sources,
-    el('p', { class: 'p-foot', text: tr('print.footer') }));
+    el('p', { class: 'p-foot', text: tr('print.footer') })
+  ].filter(Boolean));
 }
 
 // ---------- self-test ----------
@@ -520,6 +576,7 @@ function boot() {
   $('redact-btn').addEventListener('click', redactChecked);
   $('analyze-btn').addEventListener('click', runAnalysis);
   $('ollama-connect').addEventListener('click', connectOllama);
+  for (const eventName of ['input', 'change']) $('ollama-url').addEventListener(eventName, clearOllamaVerification);
   for (const radio of document.querySelectorAll('input[name="mode"]')) {
     radio.addEventListener('change', () => { if (radio.checked) { state.mode = radio.value; renderOllama(); } });
   }

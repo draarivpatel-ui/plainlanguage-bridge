@@ -107,15 +107,18 @@ export function splitSentences(text) {
 // ---------- critical tokens ----------
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const URL_RE = /\b(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}(?:\/[^\s"'<>)]*)?/gi;
+const URL_RE = /\b(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}(?:\/[^\s"'<>)]*|[?#][^\s"'<>)]*)?/gi;
 const CURRENCY_RE = /\$\s?\d[\d,]*(?:\.\d{1,2})?/g;
 
 function normalizeUrl(value) {
-  return String(value || '').toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/^www\./, '')
+  let s = String(value || '').trim()
     .replace(/[.,;:!?\]\}]+$/g, '')
-    .replace(/\/+$/g, '');
+    .replace(/\/+$/g, '')
+    .replace(/^https?:\/\//i, '');
+  const splitAt = s.search(/[/?#]/);
+  const host = (splitAt === -1 ? s : s.slice(0, splitAt)).toLowerCase().replace(/^www\./, '');
+  const rest = splitAt === -1 ? '' : s.slice(splitAt);
+  return host + rest;
 }
 
 function normalizeAmount(value) {
@@ -199,13 +202,20 @@ function sourceProfile(text) {
   };
 }
 
+const EMAIL_INQUIRY_RE = /\b(?:for\s+questions|with\s+questions|questions?|help(?:\s+desk)?|inquir(?:y|ies)|information|info|para\s+preguntas|preguntas?|ayuda)\b/;
+const EMAIL_STRONG_SUBMISSION_RE = /\b(?:submit|turn\s+in|return|deliver|apply|register|entregar|enviar|envie|registrar|inscribirse)\b/;
+const EMAIL_SEND_RE = /\b(?:send|email|mail)\b/;
+const EMAIL_SUBMISSION_OBJECT_RE = /\b(?:applications?|registrations?|forms?|documents?|paperwork|permission|solicitud|solicitudes|formularios?|documentos?|registros?)\b/;
+
 function emailContext(text, email) {
   const low = stripAccents(String(text).toLowerCase());
   const at = low.indexOf(String(email).toLowerCase());
-  const before = at >= 0 ? low.slice(Math.max(0, at - 140), at) : low;
+  const before = at >= 0 ? low.slice(Math.max(0, at - 160), at) : low;
+  const strong = EMAIL_STRONG_SUBMISSION_RE.test(before);
+  const sendWithObject = EMAIL_SEND_RE.test(before) && EMAIL_SUBMISSION_OBJECT_RE.test(before);
   return {
-    submission: /\b(submit|send|return|deliver|mail|email|application|apply|register|registration|turn in|sign up|entregar|enviar|envie|solicitud|registro)\b/.test(before),
-    inquiry: /\b(question|questions|help|info|information|contact|pregunta|preguntas|ayuda)\b/.test(before)
+    submission: strong || sendWithObject,
+    inquiry: EMAIL_INQUIRY_RE.test(low)
   };
 }
 
@@ -243,6 +253,7 @@ export function extractDatePairs(text) {
 const FULL_PAIR_EN = new RegExp(String.raw`\b${MONTH_WORD}\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s+(\d{4})\b`, 'g');
 const FULL_PAIR_ES = new RegExp(String.raw`\b(\d{1,2})\s+de\s+${MONTH_WORD}\s+de\s+(\d{4})\b`, 'g');
 const FULL_PAIR_NUM = /\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/g;
+const FULL_PAIR_ISO = /\b(\d{4})-(\d{2})-(\d{2})\b/g;
 
 function fullYear(y) {
   const n = Number(y);
@@ -260,6 +271,7 @@ export function extractFullDateKeys(text) {
   for (const m of low.matchAll(FULL_PAIR_EN)) add(monthOfWord(m[1]), Number(m[2]), m[3]);
   for (const m of low.matchAll(FULL_PAIR_ES)) add(monthOfWord(m[2]), Number(m[1]), m[3]);
   for (const m of low.matchAll(FULL_PAIR_NUM)) add(Number(m[1]) - 1, Number(m[2]), m[3]);
+  for (const m of low.matchAll(FULL_PAIR_ISO)) add(Number(m[2]) - 1, Number(m[3]), m[1]);
   return out;
 }
 
@@ -298,21 +310,28 @@ const ACTION_WORDS = new Set(['bring', 'turn', 'submit', 'return', 'sign', 'comp
   'visit', 'review', 'discuss', 'check', 'ensure', 'provide', 'include', 'prepare', 'contact', 'send', 'show', 'deliver', 'read', 'keep', 'drive', 'use',
   'wear', 'pay', 'carry', 'open', 'close', 'enter', 'leave', 'report', 'print', 'upload', 'arrive', 'take', 'make', 'receive', 'accept',
   'traiga', 'traer', 'llevar', 'lleve', 'entregar', 'entregue', 'firmar', 'firme', 'enviar', 'envie', 'asistir', 'registrar', 'registrese', 'inscribirse']);
-const NEGATIVE_STATE = new Set(['prohibited', 'forbidden', 'prohibido', 'prohibida', 'prohibidos', 'prohibidas']);
-const POSITIVE_STATE = new Set(['allowed', 'permitted', 'required', 'needed', 'necessary', 'permitido', 'permitida', 'requerido', 'requerida', 'obligatorio', 'obligatoria']);
+const NEGATIVE_STATE = new Set(['prohibited', 'forbidden', 'optional', 'prohibido', 'prohibida', 'prohibidos', 'prohibidas', 'opcional']);
+const POSITIVE_STATE = new Set(['allowed', 'permitted', 'required', 'needed', 'necessary', 'permitido', 'permitida', 'requerido', 'requerida', 'requiere', 'requieren', 'necesario', 'necesaria', 'obligatorio', 'obligatoria']);
+const EXEMPTION_PHRASE_RE = /(?:^|\s)(?:do not need to|does not need to|don't need to|dont need to|need not|no hace falta|no se requiere|no es necesario)(?:\s|$)/;
 
 function wordsOf(text) {
-  return stripAccents(String(text || '').toLowerCase()).match(/[a-z]+(?:'[a-z]+)?/g) || [];
+  return stripAccents(String(text || '').toLowerCase()).replace(/[‘’]/g, "'").match(/[a-z]+(?:'[a-z]+)?/g) || [];
 }
 
-function negatedBefore(words, index) {
+function negatedBefore(words, index, stateWord = false) {
   const prev = words.slice(Math.max(0, index - 6), index);
   const tail = prev.join(' ');
   if (!tail) return false;
   if (/\bnot(?:\s+[a-z]+){0,4}$/.test(tail)) return true;
   if (/(?:don't|dont|never|cannot|can't)(?:\s+[a-z]+){0,3}$/.test(tail)) return true;
   if (/(?:^|\s)no(?:\s+[a-z]+){0,1}$/.test(tail)) return true;
-  return prev.lastIndexOf('avoid') >= Math.max(0, prev.length - 4) || prev.lastIndexOf('evitar') >= Math.max(0, prev.length - 4);
+  if (/(?:^|\s)no\s+hace\s+falta(?:\s+[a-z]+){0,2}$/.test(tail)) return true;
+  if (/(?:^|\s)no\s+es\s+necesario(?:\s+[a-z]+){0,2}$/.test(tail)) return true;
+  if (/(?:^|\s)no\s+se\s+requiere(?:\s+[a-z]+){0,2}$/.test(tail)) return true;
+  if (stateWord && /(?:^|\s)no(?:\s+(?!later\b)[a-z]+){0,3}\s+(?:is|are|was|were)$/.test(tail)) return true;
+  if (stateWord && /(?:^|\s)no(?:\s+(?!later\b)[a-z]+){0,3}$/.test(tail)) return true;
+  return prev.lastIndexOf('avoid') >= Math.max(0, prev.length - 4) || prev.lastIndexOf('evitar') >= Math.max(0, prev.length - 4)
+    || prev.lastIndexOf('optional') >= Math.max(0, prev.length - 4) || prev.lastIndexOf('opcional') >= Math.max(0, prev.length - 4);
 }
 
 export function instructionPolarity(text) {
@@ -325,10 +344,11 @@ export function instructionPolarity(text) {
     }
     if (NEGATIVE_STATE.has(w)) out.negative = true;
     if (POSITIVE_STATE.has(w)) {
-      if (negatedBefore(words, i)) out.negative = true;
+      if (negatedBefore(words, i, true)) out.negative = true;
       else out.positive = true;
     }
   });
+  if (EXEMPTION_PHRASE_RE.test(words.join(' '))) out.negative = true;
   return out;
 }
 

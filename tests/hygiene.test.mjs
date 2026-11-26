@@ -2,9 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseFinalTapSummary } from '../scripts/tap-summary.mjs';
+import { validateArtifactsDir, writeArtifactFile } from './artifact-safety.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEXT_EXT = new Set(['.mjs', '.js', '.html', '.css', '.md', '.json', '.txt', '.svg', '']);
@@ -202,11 +204,77 @@ test('browser audit spawns Chrome inside try and handles error and close', () =>
 
 test('browser audit writes into the repo only with --update-artifacts', () => {
   const src = AUDIT();
+  const helper = read(path.join(ROOT, 'tests', 'artifact-safety.mjs'));
   assert.match(src, /const updateArtifacts = process\.argv\.includes\('--update-artifacts'\);/);
   assert.match(src, /if \(updateArtifacts\) writeArtifactFile\(evidenceDir/);
-  assert.match(src, /--artifacts-dir must be outside the repository/);
-  assert.match(src, /assertNoSymlinkAncestors/);
-  assert.match(src, /lstatSync/);
+  assert.match(src, /validateArtifactsDir/);
+  assert.match(helper, /--artifacts-dir must be outside the repository/);
+  assert.match(helper, /assertNoSymlinkAncestors/);
+  assert.match(helper, /lstatSync/);
+  assert.match(helper, /O_EXCL/);
+  assert.match(helper, /O_NOFOLLOW/);
+});
+
+// ---------- artifact destination safety (live filesystem) ----------
+
+function artifactFixture() {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'plb-artifact-test-'));
+  for (const d of ['repo', 'work', 'out', 'real']) fs.mkdirSync(path.join(base, d));
+  return {
+    base,
+    repo: path.join(base, 'repo'),
+    work: path.join(base, 'work'),
+    out: path.join(base, 'out'),
+    cleanup: () => fs.rmSync(base, { recursive: true, force: true })
+  };
+}
+
+test('artifacts-dir resolves a relative outside path and rejects repo paths', () => {
+  const f = artifactFixture();
+  try {
+    assert.equal(validateArtifactsDir('../out', { root: f.repo, cwd: f.work }), f.out);
+    assert.throws(() => validateArtifactsDir('../repo/evidence', { root: f.repo, cwd: f.work }), /outside the repository/);
+    assert.throws(() => validateArtifactsDir('../repo', { root: f.repo, cwd: f.work }), /outside the repository/);
+  } finally { f.cleanup(); }
+});
+
+test('artifacts-dir rejects a symlinked directory before Chrome can start', () => {
+  const f = artifactFixture();
+  try {
+    const link = path.join(f.base, 'linked-out');
+    fs.symlinkSync(f.out, link, 'dir');
+    assert.throws(() => validateArtifactsDir(link, { root: f.repo, cwd: f.work }), /symlink/);
+  } finally { f.cleanup(); }
+});
+
+test('artifact writes reject an existing regular file and never overwrite it', () => {
+  const f = artifactFixture();
+  try {
+    const first = Buffer.from('first');
+    writeArtifactFile(f.out, 'proof.txt', first);
+    assert.throws(() => writeArtifactFile(f.out, 'proof.txt', Buffer.from('second')), /EEXIST|exists/);
+    assert.equal(fs.readFileSync(path.join(f.out, 'proof.txt'), 'utf8'), 'first');
+  } finally { f.cleanup(); }
+});
+
+test('artifact writes reject a dangling symlink at the target path', () => {
+  const f = artifactFixture();
+  try {
+    const dest = path.join(f.out, 'proof.txt');
+    fs.symlinkSync(path.join(f.out, 'missing-target'), dest);
+    assert.throws(() => writeArtifactFile(f.out, 'proof.txt', Buffer.from('x')), /EEXIST|exists/);
+    assert.equal(fs.lstatSync(dest).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(path.join(f.out, 'missing-target')), false);
+  } finally { f.cleanup(); }
+});
+
+test('artifact writes reject a symlinked ancestor directory', () => {
+  const f = artifactFixture();
+  try {
+    const link = path.join(f.base, 'linked-ancestor');
+    fs.symlinkSync(f.out, link, 'dir');
+    assert.throws(() => writeArtifactFile(link, 'proof.txt', Buffer.from('x')), /symlinked ancestor/);
+  } finally { f.cleanup(); }
 });
 
 test('the count verifier forces the TAP reporter and one test at a time', () => {
