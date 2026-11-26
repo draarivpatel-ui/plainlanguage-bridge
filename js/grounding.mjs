@@ -640,13 +640,19 @@ function instructionPolarityCore(text) {
 export function instructionPolarity(text) {
   const source = String(text || '');
   const sentences = splitSentences(source);
-  const scoped = (sentences.length ? sentences.map((s) => s.text) : [source]).map((sentence) => {
-    const relMatch = RELATIVE_CLAUSE_MARKER_RE.exec(sentence);
-    if (!relMatch || relMatch.index <= 0) return sentence;
-    const mainPol = instructionPolarityCore(sentence.slice(0, relMatch.index));
-    return mainPol.negative && !mainPol.positive ? sentence.replace(RELATIVE_CLAUSE_SPAN_RE, '') : sentence;
-  }).join(' ');
-  return instructionPolarityCore(scoped);
+  const out = { positive: false, negative: false };
+  for (const sentence of (sentences.length ? sentences.map((s) => s.text) : [source])) {
+    let scoped = sentence;
+    const relMatch = RELATIVE_CLAUSE_MARKER_RE.exec(scoped);
+    if (relMatch && relMatch.index > 0) {
+      const mainPol = instructionPolarityCore(scoped.slice(0, relMatch.index));
+      if (mainPol.negative && !mainPol.positive) scoped = scoped.replace(RELATIVE_CLAUSE_SPAN_RE, '');
+    }
+    const polarity = instructionPolarityCore(scoped);
+    if (polarity.positive) out.positive = true;
+    if (polarity.negative) out.negative = true;
+  }
+  return out;
 }
 
 function controlledYetPolarity(text) {
@@ -787,16 +793,21 @@ function polarityRelated(claimText, clauseText) {
 }
 
 function scopedClauses(text) {
-  let inherited = null;
-  return splitClauses(text).map((c) => {
-    if (c.boundary === 'contrast') inherited = null;
-    const raw = instructionPolarity(c.text);
-    const own = controlledYetPolarity(c.text) || (raw.negative && !raw.positive ? 'negative' : raw.positive && !raw.negative ? 'positive' : null);
-    const negativeUnless = c.boundary === 'unless' && inherited === 'negative';
-    const polarity = negativeUnless ? 'negative' : own || inherited;
-    if (!negativeUnless && own) inherited = own;
-    else if (!negativeUnless && raw.positive && raw.negative) inherited = null;
-    return { ...c, raw, polarity };
+  if (typeof text !== 'string' || !text) return [];
+  const sentences = splitSentences(text);
+  const ranges = sentences.length ? sentences : [{ text, start: 0, end: text.length }];
+  return ranges.flatMap((sentence) => {
+    let inherited = null;
+    return splitClauses(sentence.text).map((c) => {
+      if (c.boundary === 'contrast') inherited = null;
+      const raw = instructionPolarity(c.text);
+      const own = controlledYetPolarity(c.text) || (raw.negative && !raw.positive ? 'negative' : raw.positive && !raw.negative ? 'positive' : null);
+      const negativeUnless = c.boundary === 'unless' && inherited === 'negative';
+      const polarity = negativeUnless ? 'negative' : own || inherited;
+      if (!negativeUnless && own) inherited = own;
+      else if (!negativeUnless && raw.positive && raw.negative) inherited = null;
+      return { ...c, start: sentence.start + c.start, end: sentence.start + c.end, raw, polarity };
+    });
   });
 }
 
@@ -885,7 +896,7 @@ export function verifySummaryLine(line, sentences) {
     if (!s) return { ok: false, reason: 'bad-source-index' };
     cited.push(s);
   }
-  const sourceText = cited.map((s) => s.text).join(' ');
+  const sourceText = cited.map((s) => s.text).join('\n');
   const missing = findUnsupportedToken(text, sourceText);
   if (missing) return { ok: false, reason: 'token-not-in-source', token: missing, sources: idxs };
   if (polarityConflict(text, sourceText)) return { ok: false, reason: 'polarity-conflict', sources: idxs };

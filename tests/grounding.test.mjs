@@ -190,6 +190,28 @@ test('summary tokens are checked across all cited sentences', () => {
   assert.equal(verifySummaryLine({ text: 'Form due March 14, clinic March 22.', sources: [1] }, S).reason, 'token-not-in-source');
 });
 
+test('multi-sentence summary citations keep polarity scoped by sentence', () => {
+  const text = 'Do not submit a consent form to a school that requires payment. Bring a birth certificate.';
+  const sentences = splitSentences(text);
+  const prohibited = { text: 'Submit the consent form', sources: [1, 2] };
+  const required = { text: 'Bring a birth certificate', sources: [1, 2] };
+  assert.equal(verifySummaryLine(prohibited, sentences).reason, 'polarity-conflict');
+  assert.equal(verifySummaryLine(required, sentences).ok, true);
+  const joined = sentences.map((s) => s.text).join('\n');
+  assert.deepEqual(instructionPolarity(joined), { positive: true, negative: true });
+  assert.equal(polarityConflict('Bring a photo ID', joined), false);
+  const r = verifyAnalysis({ summary: [prohibited, required], deadlines: [], contacts: [] }, sentences);
+  assert.deepEqual(r.verified.summary.map((x) => x.text), ['Bring a birth certificate']);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text, x.reason]), [['summary', 'Submit the consent form', 'polarity-conflict']]);
+
+  const unpunctuated = splitSentences('Do not submit a consent form\nBring a birth certificate');
+  assert.equal(verifySummaryLine(prohibited, unpunctuated).reason, 'polarity-conflict');
+  assert.equal(verifySummaryLine(required, unpunctuated).ok, true);
+  const unpunctuatedJoined = unpunctuated.map((s) => s.text).join('\n');
+  assert.deepEqual(instructionPolarity(unpunctuatedJoined), { positive: true, negative: true });
+  assert.equal(polarityConflict('Bring a photo ID', unpunctuatedJoined), false);
+});
+
 test('verifyAnalysis splits grounded and unverified items', () => {
   const analysis = {
     summary: [{ text: 'Sign and return a consent form by March 14.', sources: [1] }, { text: 'It costs $25.', sources: [1] }],
