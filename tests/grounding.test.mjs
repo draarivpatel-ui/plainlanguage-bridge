@@ -346,6 +346,43 @@ test('negated instructions conflict with affirmative claims both ways', () => {
   assert.equal(polarityConflict(mixed, mixed), false);
 });
 
+test('mixed source instructions scope polarity conflicts by action', () => {
+  const source = 'Do not sign the form. Bring the form.';
+  const sign = analyzeSummaryClaim(source, 'Sign the form.');
+  assert.equal(sign.verified.summary.length, 0);
+  assertPolarityQuarantines(sign, ['Sign the form.']);
+
+  const bring = analyzeSummaryClaim(source, 'Bring the form.');
+  assert.deepEqual(bring.verified.summary.map((x) => x.text), ['Bring the form.']);
+  assert.equal(bring.unverified.length, 0);
+
+  const semicolon = splitSentences('Do not sign the form; bring the form.');
+  const action = verifyClaim({ text: 'Sign the form', source: 1, quote: 'Do not sign the form' }, semicolon);
+  assert.equal(action.reason, 'polarity-conflict');
+
+  const negativeBring = analyzeSummaryClaim(source, 'Do not bring the form.');
+  assert.equal(negativeBring.verified.summary.length, 0);
+  assertPolarityQuarantines(negativeBring, ['Do not bring the form.']);
+});
+
+test('mixed polarity clauses are checked in multi-clause claims', () => {
+  const source = 'Bring your photo identification. Submit a birth certificate.';
+  const mixed = 'Do not bring your photo identification if you already submit a birth certificate.';
+  const multi = `${mixed} Submit a birth certificate.`;
+  const multiResult = analyzeSummaryClaim(source, multi);
+  assert.equal(multiResult.verified.summary.length, 0);
+  assertPolarityQuarantines(multiResult, [multi]);
+
+  const singleResult = analyzeSummaryClaim(source, mixed);
+  assert.equal(singleResult.verified.summary.length, 0);
+  assertPolarityQuarantines(singleResult, [mixed]);
+
+  const control = 'Do not bring a passport if you bring a birth certificate.';
+  const controlResult = analyzeSummaryClaim(control, control, [1]);
+  assert.deepEqual(controlResult.verified.summary.map((x) => x.text), [control]);
+  assert.equal(controlResult.unverified.length, 0);
+});
+
 test('a negated cited action cannot become an affirmative verified claim', () => {
   const neg = splitSentences('Do not bring the signed consent form. Bring your student card.');
   const r = verifyClaim({ text: 'Bring the signed consent form.', source: 1, quote: 'Do not bring the signed consent form' }, neg);

@@ -824,6 +824,10 @@ function relatedPolarityConflict(polarity, related) {
   return (polarity === 'positive' && negative && !positive) || (polarity === 'negative' && positive && !negative);
 }
 
+function actionWordsOf(text) {
+  return wordsOf(text).filter((w) => ACTION_WORDS.has(w));
+}
+
 export function polarityConflict(claimText, citedText) {
   const claimClauses = scopedClauses(claimText);
   const sourceClauses = scopedClauses(citedText);
@@ -831,9 +835,16 @@ export function polarityConflict(claimText, citedText) {
   const sourcePositive = source.positive && !source.negative;
   const sourceNegative = source.negative && !source.positive;
   for (const cc of claimClauses) {
-    const polarities = cc.polarity ? [cc.polarity] : claimClauses.length === 1 && cc.raw.positive && cc.raw.negative ? ['positive', 'negative'] : [];
+    const polarities = cc.polarity ? [cc.polarity] : cc.raw.positive && cc.raw.negative ? ['positive', 'negative'] : [];
     for (const polarity of polarities) {
-      const related = sourceClauses.filter((sc) => polarityRelated(cc.text, sc.text));
+      let related = sourceClauses.filter((sc) => polarityRelated(cc.text, sc.text));
+      if (related.some((c) => c.polarity === 'positive') && related.some((c) => c.polarity === 'negative')) {
+        const claimActions = new Set(actionWordsOf(cc.text));
+        if (claimActions.size > 0) {
+          const narrowed = related.filter((sc) => actionWordsOf(sc.text).some((a) => claimActions.has(a)));
+          if (narrowed.length > 0) related = narrowed;
+        }
+      }
       if (related.length) {
         if (relatedPolarityConflict(polarity, related)) return true;
       } else if ((sourceNegative && polarity === 'positive') || (sourcePositive && polarity === 'negative')) {
