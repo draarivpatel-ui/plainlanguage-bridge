@@ -780,3 +780,74 @@ test('universal quantifiers do not count as specific polarity modifiers', () => 
   assert.deepEqual(r.unverified.map((x) => x.text), ['Bring your ID', 'ID']);
   assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
 });
+
+test('not-yet infinitive scope ignores relative clauses and stops at punctuation', () => {
+  const analyze = (text, actions, documents) => {
+    const quote = text.slice(0, -1);
+    return verifyAnalysis({
+      summary: [], deadlines: [], contacts: [],
+      actions: actions.map((claim) => ({ text: claim, source: 1, quote })),
+      documents: documents.map((claim) => ({ text: claim, source: 1, quote }))
+    }, splitSentences(text));
+  };
+
+  for (const [text, action] of [
+    ['You are not required yet to bring the passport you were issued.', 'Bring the passport'],
+    ['You are not required yet to bring your passport.', 'Bring your passport']
+  ]) {
+    assert.deepEqual(splitClauses(text).map((c) => c.text), [text], text);
+    const r = analyze(text, [action], ['Passport']);
+    assert.deepEqual([...r.verified.actions, ...r.verified.documents], [], text);
+    assert.deepEqual(r.unverified.map((x) => x.text), [action, 'Passport'], text);
+    assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'), text);
+  }
+
+  const semicolon = 'You are not required yet to bring your passport; a birth certificate is required.';
+  assert.deepEqual(splitClauses(semicolon).map((c) => c.text), ['You are not required yet to bring your passport', 'a birth certificate is required.']);
+  let r = analyze(semicolon, ['Bring your passport', 'Bring a birth certificate'], ['Passport', 'Birth certificate']);
+  assert.deepEqual(r.verified.actions.map((x) => x.text), ['Bring a birth certificate']);
+  assert.deepEqual(r.verified.documents.map((x) => x.text), ['Birth certificate']);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring your passport', 'Passport']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  const contrastive = 'A passport is not required yet to qualify you must bring a birth certificate.';
+  assert.deepEqual(splitClauses(contrastive).map((c) => c.text), ['A passport is not required', 'to qualify you must bring a birth certificate.']);
+  r = analyze(contrastive, ['Bring a passport', 'Bring a birth certificate'], ['Passport', 'Birth certificate']);
+  assert.deepEqual(r.verified.actions.map((x) => x.text), ['Bring a birth certificate']);
+  assert.deepEqual(r.verified.documents.map((x) => x.text), ['Birth certificate']);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring a passport', 'Passport']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+});
+
+test('discriminating modifiers scope polarity conflicts without blocking positive contrast', () => {
+  const analyze = (text, actions, documents) => {
+    const quote = text.slice(0, -1);
+    return verifyAnalysis({
+      summary: [], deadlines: [], contacts: [],
+      actions: actions.map((claim) => ({ text: claim, source: 1, quote })),
+      documents: documents.map((claim) => ({ text: claim, source: 1, quote }))
+    }, splitSentences(text));
+  };
+
+  const extra = 'Do not bring an extra ID card; bring one ID card.';
+  assert.deepEqual(splitClauses(extra).map((c) => c.text), ['Do not bring an extra ID card', 'bring one ID card.']);
+  let r = analyze(extra, ['Bring an extra ID card', 'Bring one ID card'], ['Extra ID card', 'One ID card']);
+  assert.deepEqual(r.verified.actions.map((x) => x.text), ['Bring one ID card']);
+  assert.deepEqual(r.verified.documents.map((x) => x.text), ['One ID card']);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring an extra ID card', 'Extra ID card']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  const anyId = 'Do not bring any ID card; bring a birth certificate.';
+  r = analyze(anyId, ['Bring a voter ID card', 'Bring a birth certificate'], ['Voter ID card', 'Birth certificate']);
+  assert.deepEqual(r.verified.actions.map((x) => x.text), ['Bring a birth certificate']);
+  assert.deepEqual(r.verified.documents.map((x) => x.text), ['Birth certificate']);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring a voter ID card', 'Voter ID card']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  const distinct = 'Do not bring a photo ID card, yet bring a voter ID card.';
+  r = analyze(distinct, ['Bring a photo ID card', 'Bring a voter ID card'], ['Photo ID card', 'Voter ID card']);
+  assert.deepEqual(r.verified.actions.map((x) => x.text), ['Bring a voter ID card']);
+  assert.deepEqual(r.verified.documents.map((x) => x.text), ['Voter ID card']);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring a photo ID card', 'Photo ID card']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+});

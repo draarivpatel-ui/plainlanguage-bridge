@@ -111,6 +111,7 @@ const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|ha
 const YET_NEGATION_BEFORE_RE = /(?:\b(?:not|never|no|hardly|scarcely)|n't)\b(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
 const YET_AUXILIARY_BEFORE_RE = /(?:\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would)|n't)(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
 const YET_COMPLETED_PREDICATE_BEFORE_RE = /\b(?:required|needed|necessary|due|mandatory|allowed|submitted|open|ready|available|accepted)\s*$/i;
+const YET_TO_CONTRAST_CLAUSE_RE = /\b(?:must|should|shall|need\s+to|needs\s+to|have\s+to|has\s+to|will\s+need|required|mandatory|prohibited|cannot|can't|do\s+not|don't)\b/i;
 const YET_ADVERBIAL_PREDICATE_RE = /^\s+(?:required|needed|necessary|due|mandatory|allowed|submitted|open|ready|available|accepted|been|to\b)/i;
 
 function looksLikeClause(fragment) {
@@ -130,9 +131,10 @@ function isAdverbialYet(text, segmentStart, matchStart, matchEnd, token) {
   if (/^[,;]/.test(token)) return false;
   const before = text.slice(segmentStart, matchStart);
   const after = text.slice(matchEnd);
+  const rightSegment = after.split(/[;,]/)[0];
   if (!/\w/.test(after)) return true;
   if (YET_NEGATION_BEFORE_RE.test(before)) return true;
-  if (/^\s+to\b/i.test(after) && !CLAUSE_FINITE_RE.test(after)) return true;
+  if (/^\s+to\b/i.test(rightSegment) && !YET_TO_CONTRAST_CLAUSE_RE.test(rightSegment)) return true;
   if (!YET_ADVERBIAL_PREDICATE_RE.test(after)) return false;
   if (YET_COMPLETED_PREDICATE_BEFORE_RE.test(before)) return false;
   return YET_AUXILIARY_BEFORE_RE.test(before);
@@ -584,7 +586,7 @@ const POLARITY_MATCH_STOP = new Set([
   'was', 'we', 'were', 'will', 'with', 'would', 'you', 'your', 'yours', 'student', 'students', 'family', 'families', 'parent', 'parents', 'guardian',
   'guardians', 'child', 'children', 'people', 'person', 'staff', 'online', 'today', 'need', 'needs',
   'yet', 'really', 'quite', 'still', 'even', 'just', 'already', 'currently', 'officially', 'actually', 'truly', 'fully',
-  'any', 'all', 'every', 'each', 'either', 'neither', 'some', 'other', 'another', 'such', 'additional', 'extra',
+  'any', 'all', 'every', 'each', 'either', 'neither',
   'cualquier', 'cualesquiera', 'ningun', 'ninguno', 'ninguna', 'todo', 'todos', 'toda', 'todas',
   'al', 'con', 'de', 'del', 'el', 'en', 'es', 'esta', 'estan', 'este', 'hacer', 'hasta', 'la', 'las', 'los', 'mi', 'no', 'o', 'para', 'pero',
   'por', 'que', 'se', 'sin', 'son', 'su', 'sus', 'tu', 'tus', 'un', 'una', 'usted', 'ustedes', 'y'
