@@ -140,7 +140,8 @@ function isAdverbialYet(text, segmentStart, matchStart, matchEnd, token) {
   if (YET_NEGATION_BEFORE_RE.test(before)) return true;
   if (/^\s+to\b/i.test(rightSegment)) {
     if (YET_INFINITIVE_PREDICATE_BEFORE_RE.test(before) && YET_COMPLEMENT_ACTION_RE.test(rightSegment)) {
-      return !YET_TO_FRONTED_PURPOSE_RE.test(rightSegment);
+      const rightWithoutRelative = rightSegment.replace(/\b(?:that|which|who|whom|whose)\b.*$/i, '');
+      return !YET_TO_FRONTED_PURPOSE_RE.test(rightWithoutRelative);
     }
     return false;
   }
@@ -560,7 +561,7 @@ function negatedBefore(words, index, stateWord = false) {
   const tail = prev.join(' ');
   if (!tail) return false;
   if (/\bnot(?:\s+[a-z]+){0,4}$/.test(tail)) return true;
-  if (/(?:don't|dont|never|cannot|can't)(?:\s+[a-z]+){0,3}$/.test(tail)) return true;
+  if (/(?:don't|dont|doesn't|doesnt|never|cannot|can't)(?:\s+[a-z]+){0,3}$/.test(tail)) return true;
   if (/(?:^|\s)no(?:\s+[a-z]+){0,1}$/.test(tail)) return true;
   if (/(?:^|\s)no\s+hace\s+falta(?:\s+[a-z]+){0,2}$/.test(tail)) return true;
   if (/(?:^|\s)no\s+es\s+necesario(?:\s+[a-z]+){0,2}$/.test(tail)) return true;
@@ -572,12 +573,17 @@ function negatedBefore(words, index, stateWord = false) {
 }
 
 const INSTRUCTION_NEED_WORDS = new Set(['need', 'needs']);
+const INSTRUCTION_NEED_NOUN_LEAD_WORDS = new Set([
+  'a', 'an', 'the', 'this', 'that', 'any', 'every', 'each', 'some', 'such', 'your', 'our', 'my', 'their', 'his', 'her', 'its',
+  'real', 'urgent', 'financial', 'unmet', 'medical', 'special', 'specific'
+]);
 
 function instructionPolarityAt(words, index) {
   const w = words[index];
   if (INSTRUCTION_NEED_WORDS.has(w)) {
     const needNegatedAfter = ['not', 'no', 'never'].includes(words[index + 1]);
-    return negatedBefore(words, index) || needNegatedAfter ? 'negative' : null;
+    if (negatedBefore(words, index) || needNegatedAfter) return 'negative';
+    return INSTRUCTION_NEED_NOUN_LEAD_WORDS.has(words[index - 1]) ? null : 'positive';
   }
   if (ACTION_WORDS.has(w)) return negatedBefore(words, index) ? 'negative' : 'positive';
   if (NEGATIVE_STATE.has(w)) return 'negative';
@@ -625,6 +631,9 @@ const POLARITY_MATCH_STOP = new Set([
 const POLARITY_GENERIC_OBJECT_WORDS = new Set(['application', 'card', 'copy', 'document', 'form', 'id', 'identification', 'paper', 'paperwork', 'record', 'slip',
   'documento', 'formulario', 'solicitud', 'tarjeta']);
 const POLARITY_MODIFIER_WORDS = new Set(['extra', 'one', 'two', 'three', 'first', 'original', 'signed', 'completed', 'valid', 'current', 'official', 'new', 'old',
+  'recent', 'blank', 'printed', 'digital', 'medical', 'federal', 'local', 'photo', 'voter', 'student', 'parent', 'guardian', 'family', 'child', 'staff',
+  'school', 'state', 'government', 'paper']);
+const POLARITY_PURE_ADJECTIVES = new Set(['extra', 'one', 'two', 'three', 'first', 'signed', 'completed', 'valid', 'current', 'official', 'new', 'old',
   'recent', 'blank', 'printed', 'digital', 'medical', 'federal', 'local']);
 const POLARITY_CONTEXTUAL_MODIFIER_WORDS = new Set(['student', 'students', 'parent', 'parents', 'guardian', 'guardians', 'family', 'families', 'child', 'children', 'staff']);
 const POLARITY_SYNONYM_MAP = new Map([
@@ -660,20 +669,39 @@ function polarityWordKey(w) {
   return POLARITY_SYNONYM_MAP.get(stem) || stem;
 }
 
-function polarityContentWords(text) {
+function polarityWordEntries(text) {
   const words = wordsOf(text).map(polarityWordKey);
-  return new Set(words.filter((w, i) => {
+  const entries = words.map((w, index) => ({ w, index, next: words[index + 1] }));
+  return entries.filter(({ w, index }) => {
     if ((w.length > 2 || w === 'id') && !POLARITY_MATCH_STOP.has(w)) return true;
     if (!POLARITY_CONTEXTUAL_MODIFIER_WORDS.has(w)) return false;
-    return Boolean(words[i + 1] && POLARITY_GENERIC_OBJECT_WORDS.has(words[i + 1]));
-  }));
+    return Boolean(words[index + 1] && POLARITY_GENERIC_OBJECT_WORDS.has(words[index + 1]));
+  });
+}
+
+function polarityContentWords(text) {
+  return new Set(polarityWordEntries(text).map(({ w }) => w));
+}
+
+function polarityHeadWords(text) {
+  const out = new Set();
+  for (const { w, next } of polarityWordEntries(text)) {
+    if (!POLARITY_MODIFIER_WORDS.has(w)) {
+      out.add(w);
+      continue;
+    }
+    if (!POLARITY_PURE_ADJECTIVES.has(w) && (!next || POLARITY_MATCH_STOP.has(next))) out.add(w);
+  }
+  return out;
 }
 
 function polarityRelated(claimText, clauseText) {
   const claimWords = polarityContentWords(claimText);
   const clauseWords = polarityContentWords(clauseText);
   const overlap = [...claimWords].filter((w) => clauseWords.has(w));
-  const objectOverlap = overlap.filter((w) => !POLARITY_MODIFIER_WORDS.has(w));
+  const claimHeads = polarityHeadWords(claimText);
+  const clauseHeads = polarityHeadWords(clauseText);
+  const objectOverlap = overlap.filter((w) => claimHeads.has(w) && clauseHeads.has(w));
   if (!objectOverlap.length) return false;
   const specificObjectOverlap = objectOverlap.filter((w) => !POLARITY_GENERIC_OBJECT_WORDS.has(w));
   if (specificObjectOverlap.length > 0) return true;

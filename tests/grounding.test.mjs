@@ -11,10 +11,10 @@ The clinic opens at 8:00 a.m. on Saturday, March 22 in the gym.
 For questions, call the Health Office at (555) 555-0142 or email health@example.org.`;
 const S = splitSentences(NOTICE);
 
-function analyzeGroundingText(text, actions = [], documents = []) {
+function analyzeGroundingText(text, actions = [], documents = [], summary = []) {
   const quote = text.slice(0, -1);
   return verifyAnalysis({
-    summary: [], deadlines: [], contacts: [],
+    summary: summary.map((claim) => ({ text: claim, sources: [1] })), deadlines: [], contacts: [],
     actions: actions.map((claim) => ({ text: claim, source: 1, quote })),
     documents: documents.map((claim) => ({ text: claim, source: 1, quote }))
   }, splitSentences(text));
@@ -1039,8 +1039,8 @@ test('yet to verb complements are adverbial across subjects and relative clauses
 });
 
 test('contrast boundaries never inherit polarity', () => {
-  assert.deepEqual(instructionPolarity('you need a birth certificate'), { positive: false, negative: false });
-  assert.deepEqual(instructionPolarity('the nurse needs a birth certificate'), { positive: false, negative: false });
+  assert.deepEqual(instructionPolarity('you need a birth certificate'), { positive: true, negative: false });
+  assert.deepEqual(instructionPolarity('the nurse needs a birth certificate'), { positive: true, negative: false });
   for (const phrase of [
     'no need for a birth certificate',
     'not need a birth certificate',
@@ -1174,4 +1174,130 @@ test('noun capable object words still carry negative polarity', () => {
   );
   assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate']);
   assertPolarityQuarantines(r, ['Bring a voter ID card', 'Voter ID card']);
+});
+
+test('verb need is positive only when it is not a noun or negated', () => {
+  assert.deepEqual(instructionPolarity('you need a birth certificate'), { positive: true, negative: false });
+  assert.deepEqual(instructionPolarity('the nurse needs a birth certificate'), { positive: true, negative: false });
+  for (const lead of [
+    'a', 'an', 'the', 'this', 'that', 'any', 'every', 'each', 'some', 'such', 'your', 'our', 'my', 'their', 'his', 'her', 'its',
+    'real', 'urgent', 'financial', 'unmet', 'medical', 'special', 'specific'
+  ]) {
+    assert.deepEqual(instructionPolarity(`${lead} need arises`), { positive: false, negative: false }, lead);
+  }
+  for (const phrase of [
+    'no need for a birth certificate',
+    'not need a birth certificate',
+    'never need a birth certificate',
+    'you do not need a birth certificate',
+    'she does not need a birth certificate',
+    'you don\'t need a birth certificate',
+    'you dont need a birth certificate',
+    'she doesn\'t need a birth certificate',
+    'you need not bring a birth certificate',
+    'you need no birth certificate'
+  ]) assert.deepEqual(instructionPolarity(phrase), { positive: false, negative: true }, phrase);
+
+  let r = analyzeGroundingText(
+    'A birth certificate is not required.',
+    ['You need a birth certificate.'],
+    [],
+    ['You need a birth certificate.']
+  );
+  assert.equal(r.verified.summary.length, 0);
+  assert.equal(r.verified.actions.length, 0);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', 'You need a birth certificate.'],
+    ['actions', 'You need a birth certificate.']
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  const nounNeed = 'Do not submit a birth certificate unless a need arises.';
+  r = analyzeGroundingText(nounNeed, ['Submit a birth certificate'], ['Birth certificate']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assertPolarityQuarantines(r, ['Submit a birth certificate', 'Birth certificate']);
+  assert.equal(extractBaseline(nounNeed).documents.length, 0);
+
+  const contrast = 'A passport is not required, yet to qualify you need a birth certificate.';
+  r = analyzeGroundingText(
+    contrast,
+    ['Bring a passport', 'Bring a birth certificate'],
+    ['Passport', 'Birth certificate']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate']);
+  assertPolarityQuarantines(r, ['Bring a passport', 'Passport']);
+});
+
+test('not yet fronted purpose ignores relative clause predicates', () => {
+  const relative = 'You are not required yet to submit the consent form that is required for the trip.';
+  assert.deepEqual(splitClauses(relative).map((c) => c.text), [relative]);
+  let r = analyzeGroundingText(relative, ['Submit the consent form'], ['Consent form']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assertPolarityQuarantines(r, ['Submit the consent form', 'Consent form']);
+  assert.equal(extractBaseline(relative).documents.length, 0);
+
+  for (const [text, right] of [
+    ['A passport is not required yet to register you must bring a birth certificate.', 'to register you must bring a birth certificate.'],
+    ['A passport is not required yet to qualify a birth certificate is needed.', 'to qualify a birth certificate is needed.']
+  ]) {
+    assert.deepEqual(splitClauses(text).map((c) => c.text), ['A passport is not required', right], text);
+    r = analyzeGroundingText(
+      text,
+      ['Bring a passport', 'Bring a birth certificate'],
+      ['Passport', 'Birth certificate']
+    );
+    assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate'], text);
+    assertPolarityQuarantines(r, ['Bring a passport', 'Passport']);
+  }
+
+  const splitInfinitive = 'You are not required yet to personally bring a birth certificate.';
+  assert.deepEqual(splitClauses(splitInfinitive).map((c) => c.text), [splitInfinitive]);
+  r = analyzeGroundingText(splitInfinitive, ['Bring a birth certificate'], ['Birth certificate']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assertPolarityQuarantines(r, ['Bring a birth certificate', 'Birth certificate']);
+});
+
+test('pre-nominal object modifiers scope polarity by head noun', () => {
+  const school = 'Do not bring a school ID card; bring a school transcript.';
+  let r = analyzeGroundingText(
+    school,
+    ['Bring a school transcript', 'Bring a school ID card'],
+    ['School transcript', 'School ID card']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a school transcript', 'School transcript']);
+  assertPolarityQuarantines(r, ['Bring a school ID card', 'School ID card']);
+  assert.deepEqual(extractBaseline(school).documents.map((x) => x.text), ['School transcript']);
+
+  for (const text of ['Do not submit photos.', 'Do not submit photos with your form.']) {
+    r = analyzeGroundingText(text, ['Submit photos'], ['Photos']);
+    assert.deepEqual(verifiedActionAndDocumentTexts(r), [], text);
+    assertPolarityQuarantines(r, ['Submit photos', 'Photos']);
+  }
+
+  r = analyzeGroundingText(
+    'Do not bring a spare laptop; bring an extra ID card.',
+    ['Bring a spare laptop', 'Bring an extra ID card'],
+    ['Spare laptop', 'Extra ID card']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring an extra ID card', 'Extra ID card']);
+  assertPolarityQuarantines(r, ['Bring a spare laptop', 'Spare laptop']);
+
+  r = analyzeGroundingText(
+    'Do not bring an extra ID card; bring one ID card.',
+    ['Bring one ID card', 'Bring an extra ID card', 'Bring an additional ID card', 'Bring a spare ID card'],
+    ['One ID card', 'Extra ID card', 'Additional ID card', 'Spare ID card']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring one ID card', 'One ID card']);
+  assertPolarityQuarantines(r, [
+    'Bring an extra ID card', 'Bring an additional ID card', 'Bring a spare ID card',
+    'Extra ID card', 'Additional ID card', 'Spare ID card'
+  ]);
+
+  r = analyzeGroundingText(
+    'Do not bring a photo ID card, yet bring a voter ID card.',
+    [],
+    ['Photo ID card', 'Picture ID card', 'Voter ID card']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Voter ID card']);
+  assertPolarityQuarantines(r, ['Photo ID card', 'Picture ID card']);
 });
