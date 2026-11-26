@@ -104,7 +104,7 @@ export function splitSentences(text) {
   return out;
 }
 
-const CLAUSE_CONTRAST = String.raw`(?:but|however|while|although|though|except|pero|sin\s+embargo|aunque)`;
+const CLAUSE_CONTRAST = String.raw`(?:but|however|while|although|though|except|unless|a\s+menos\s+que|salvo\s+que|pero|sin\s+embargo|aunque)`;
 const CLAUSE_YET = String.raw`[,;]?\s*\byet\b`;
 const CLAUSE_BOUNDARY_RE = new RegExp(String.raw`${CLAUSE_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'i');
 const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would|due|required|prohibited|closes?|opens?|ends?|starts?|begins?)\b/i;
@@ -549,7 +549,7 @@ const ACTION_WORDS = new Set(['bring', 'turn', 'submit', 'return', 'sign', 'comp
   'wear', 'pay', 'carry', 'open', 'close', 'enter', 'leave', 'report', 'print', 'upload', 'arrive', 'take', 'make', 'receive', 'accept',
   'traiga', 'traer', 'llevar', 'lleve', 'entregar', 'entregue', 'firmar', 'firme', 'enviar', 'envie', 'asistir', 'registrar', 'registrese', 'inscribirse']);
 const NEGATIVE_STATE = new Set(['prohibited', 'forbidden', 'optional', 'prohibido', 'prohibida', 'prohibidos', 'prohibidas', 'opcional']);
-const POSITIVE_STATE = new Set(['allowed', 'permitted', 'required', 'needed', 'necessary', 'permitido', 'permitida', 'requerido', 'requerida', 'requiere', 'requieren', 'necesario', 'necesaria', 'obligatorio', 'obligatoria']);
+const POSITIVE_STATE = new Set(['allowed', 'permitted', 'required', 'require', 'requires', 'needed', 'necessary', 'permitido', 'permitida', 'requerido', 'requerida', 'requiere', 'requieren', 'necesario', 'necesaria', 'obligatorio', 'obligatoria']);
 const EXEMPTION_PHRASE_RE = /(?:^|\s)(?:do not need to|does not need to|don't need to|dont need to|need not|no hace falta|no se requiere|no es necesario)(?:\s|$)/;
 
 function wordsOf(text) {
@@ -609,11 +609,12 @@ function instructionPolarityAt(words, index) {
     const needNegatedAfter = ['not', 'no', 'never'].includes(words[index + 1]);
     if (negatedBefore(words, index) || needNegatedAfter) return 'negative';
     let subjIdx = index - 1;
-    while (subjIdx >= 0 && (NEED_INTERVENING_ADVERBS.has(words[subjIdx]) || words[subjIdx].endsWith('ly'))) subjIdx--;
+    while (subjIdx >= 0 && !INSTRUCTION_NEED_SUBJECT_WORDS.has(words[subjIdx]) && (NEED_INTERVENING_ADVERBS.has(words[subjIdx]) || words[subjIdx].endsWith('ly'))) {
+      subjIdx--;
+    }
     if (subjIdx < 0 || !INSTRUCTION_NEED_SUBJECT_WORDS.has(words[subjIdx])) return null;
     return instructionNeedHasObjectComplement(words[index + 1]) ? 'positive' : null;
   }
-  if ((w === 'require' || w === 'requires') && negatedBefore(words, index, true)) return 'negative';
   if (ACTION_WORDS.has(w)) return negatedBefore(words, index) ? 'negative' : 'positive';
   if (NEGATIVE_STATE.has(w)) return 'negative';
   if (POSITIVE_STATE.has(w)) return negatedBefore(words, index, true) ? 'negative' : 'positive';
@@ -662,6 +663,8 @@ const POLARITY_MATCH_STOP = new Set([
 ]);
 const POLARITY_GENERIC_OBJECT_WORDS = new Set(['application', 'card', 'copy', 'document', 'form', 'id', 'identification', 'paper', 'paperwork', 'record', 'slip',
   'documento', 'formulario', 'solicitud', 'tarjeta']);
+const POLARITY_COMPOUND_HEAD_NOUNS = new Set(['permit', 'pass', 'receipt', 'service', 'fee', 'center', 'lab', 'booth', 'desk', 'machine', 'sheet', 'packet',
+  'voucher', 'ticket', 'badge', 'label', 'tag', 'kit']);
 const POLARITY_MODIFIER_WORDS = new Set(['extra', 'one', 'two', 'three', 'first', 'original', 'signed', 'completed', 'valid', 'current', 'official', 'new', 'old',
   'recent', 'blank', 'printed', 'digital', 'medical', 'federal', 'local', 'photo', 'voter', 'student', 'parent', 'guardian', 'family', 'child', 'staff',
   'school', 'state', 'government', 'paper']);
@@ -710,7 +713,7 @@ function polarityWordEntries(text) {
   const rawWords = wordsOf(text);
   const words = rawWords.map(polarityWordKey);
   const entries = words.map((w, index) => ({
-    w, index, next: words[index + 1], rawNext: rawWords[index + 1], nextNext: words[index + 2], rawNextNext: rawWords[index + 2]
+    w, rawW: rawWords[index], index, next: words[index + 1], rawNext: rawWords[index + 1], nextNext: words[index + 2], rawNextNext: rawWords[index + 2]
   }));
   return entries.filter(({ w, index }) => {
     if ((w.length > 2 || w === 'id') && !POLARITY_MATCH_STOP.has(w)) return true;
@@ -723,24 +726,26 @@ function polarityContentWords(text) {
   return new Set(polarityWordEntries(text).map(({ w }) => w));
 }
 
-function polarityFollowingWordCanBeNoun(next, rawNext = next, nextNext, rawNextNext) {
+function polarityFollowingWordCanBeNoun(next, rawNext = next, nextNext, rawNextNext, rawW, w) {
   if (!next || POLARITY_MATCH_STOP.has(next)) return false;
   const raw = rawNext || next;
   if (POLARITY_POST_NOMINAL_WORDS.has(raw) || POLARITY_POST_NOMINAL_PARTICIPLES.has(raw)) return false;
   if (raw.endsWith('ing')) {
-    return Boolean(nextNext && !POLARITY_MATCH_STOP.has(nextNext) && !POLARITY_POST_NOMINAL_WORDS.has(rawNextNext) && !POLARITY_POST_NOMINAL_PARTICIPLES.has(rawNextNext));
+    if (rawW !== w) return false;
+    return Boolean(nextNext && !POLARITY_MATCH_STOP.has(nextNext) && !POLARITY_POST_NOMINAL_WORDS.has(rawNextNext) && !POLARITY_POST_NOMINAL_PARTICIPLES.has(rawNextNext)
+      && (POLARITY_GENERIC_OBJECT_WORDS.has(nextNext) || POLARITY_COMPOUND_HEAD_NOUNS.has(nextNext)));
   }
   return true;
 }
 
 function polarityHeadWords(text) {
   const out = new Set();
-  for (const { w, next, rawNext, nextNext, rawNextNext } of polarityWordEntries(text)) {
+  for (const { w, rawW, next, rawNext, nextNext, rawNextNext } of polarityWordEntries(text)) {
     if (!POLARITY_MODIFIER_WORDS.has(w)) {
       out.add(w);
       continue;
     }
-    if (!POLARITY_PURE_ADJECTIVES.has(w) && !polarityFollowingWordCanBeNoun(next, rawNext, nextNext, rawNextNext)) out.add(w);
+    if (!POLARITY_PURE_ADJECTIVES.has(w) && !polarityFollowingWordCanBeNoun(next, rawNext, nextNext, rawNextNext, rawW, w)) out.add(w);
   }
   return out;
 }

@@ -61,7 +61,7 @@ node scripts/verify-test-counts.mjs
 node tests/browser-audit.mjs
 ```
 
-The unit suite has 393 tests: ai-adapter 77, baseline 45, grounding 95, hygiene 43, i18n 18, pii-guard 53, samples 59, selftest 3. The page self-test runs 8 checks.
+The unit suite has 397 tests: ai-adapter 77, baseline 45, grounding 99, hygiene 43, i18n 18, pii-guard 53, samples 59, selftest 3. The page self-test runs 8 checks.
 
 `scripts/verify-test-counts.mjs` runs each suite on its own with the TAP reporter and fails unless every suite reports pass equal to tests with zero fail, cancelled, skipped and todo, and the totals match the sentence above.
 
