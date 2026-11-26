@@ -154,6 +154,31 @@ function isAdverbialYet(text, segmentStart, matchStart, matchEnd, token) {
   return YET_AUXILIARY_BEFORE_RE.test(before);
 }
 
+function protectedTokenSpans(text) {
+  const value = String(text || '');
+  const spans = [];
+  for (const m of value.matchAll(EMAIL_RE)) spans.push([m.index, m.index + m[0].length]);
+  const withoutEmails = value.replace(EMAIL_RE, (m) => ' '.repeat(m.length));
+  for (const m of withoutEmails.matchAll(URL_RE)) spans.push([m.index, m.index + m[0].length]);
+  return spans.sort((a, b) => a[0] - b[0]);
+}
+
+function boundaryCoreRange(text, index, end, kind) {
+  if (kind !== 'yet') return [index, end];
+  const offset = text.slice(index, end).search(/yet/i);
+  return offset < 0 ? [index, end] : [index + offset, index + offset + 3];
+}
+
+function protectedClauseBoundary(text, index, end, kind) {
+  const [coreStart, coreEnd] = boundaryCoreRange(text, index, end, kind);
+  const spans = protectedTokenSpans(text);
+  if (spans.some(([start, stop]) => coreStart < stop && coreEnd > start)) return true;
+  if (kind === ',' || kind === ';') return false;
+  const before = coreStart > 0 ? text[coreStart - 1] : '';
+  const after = coreEnd < text.length ? text[coreEnd] : '';
+  return Boolean((before && '-_@./'.includes(before)) || (after && '-_@./'.includes(after)));
+}
+
 function nextClauseBoundary(text, from, segmentStart) {
   let scan = from;
   while (scan < text.length) {
@@ -162,7 +187,7 @@ function nextClauseBoundary(text, from, segmentStart) {
     const index = scan + m.index;
     const end = index + m[0].length;
     const kind = clauseBoundaryKind(m[0]);
-    if (kind !== 'yet' || !isAdverbialYet(text, segmentStart, index, end, m[0])) {
+    if (!protectedClauseBoundary(text, index, end, kind) && (kind !== 'yet' || !isAdverbialYet(text, segmentStart, index, end, m[0]))) {
       return { index, end, kind: kind === 'yet' ? 'contrast' : kind };
     }
     scan = end;
@@ -234,7 +259,7 @@ export function splitClauses(text) {
       scan = m.end;
       continue;
     }
-    if ((m.kind === 'and' || m.kind === 'contrast' || m.kind === 'unless') && !text.slice(start, m.index).trim()) {
+    if ((m.kind === 'and' || m.kind === 'contrast') && !text.slice(start, m.index).trim()) {
       scan = m.end;
       continue;
     }
@@ -556,8 +581,12 @@ const NEGATIVE_STATE = new Set(['prohibited', 'forbidden', 'optional', 'prohibid
 const POSITIVE_STATE = new Set(['allowed', 'permitted', 'required', 'require', 'requires', 'needed', 'necessary', 'permitido', 'permitida', 'requerido', 'requerida', 'requiere', 'requieren', 'necesario', 'necesaria', 'obligatorio', 'obligatoria']);
 const EXEMPTION_PHRASE_RE = /(?:^|\s)(?:do not need to|does not need to|don't need to|dont need to|need not|no hace falta|no se requiere|no es necesario)(?:\s|$)/;
 
+function wordSurfacesOf(text) {
+  return stripAccents(String(text || '')).replace(/[‘’]/g, "'").match(/[A-Za-z]+(?:'[A-Za-z]+)?/g) || [];
+}
+
 function wordsOf(text) {
-  return stripAccents(String(text || '').toLowerCase()).replace(/[‘’]/g, "'").match(/[a-z]+(?:'[a-z]+)?/g) || [];
+  return wordSurfacesOf(text).map((w) => w.toLowerCase());
 }
 
 const NEGATIVE_CONTRACTION_TAIL_RE = new RegExp(String.raw`(?:^|\s)(?:isn'?t|aren'?t|wasn'?t|weren'?t|doesn'?t|don'?t|didn'?t|haven'?t|hasn'?t|hadn'?t|won'?t|wouldn'?t|shouldn'?t|couldn'?t|can'?t|cannot|mustn'?t|needn'?t|shan'?t|ain'?t)(?:\s+[a-z]+){0,4}$`);
@@ -657,6 +686,125 @@ export function instructionPolarity(text) {
   return out;
 }
 
+const EMBEDDED_ZERO_SUBJECTS = new Set(['you', 'we', 'they', 'he', 'she', 'i']);
+const EMBEDDED_FINITE_WORDS = new Set([
+  'am', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'do', 'does', 'did', 'have', 'has', 'had', 'must', 'should', 'shall',
+  'may', 'might', 'can', 'could', 'will', 'would', "don't", 'dont', "doesn't", 'doesnt', "didn't", 'didnt', "isn't", 'isnt',
+  "aren't", 'arent', "wasn't", 'wasnt', "weren't", 'werent', "haven't", 'havent', "hasn't", 'hasnt', "hadn't", 'hadnt', "won't", 'wont',
+  "wouldn't", 'wouldnt', "shouldn't", 'shouldnt', "couldn't", 'couldnt', "can't", 'cant', 'cannot', "mustn't", 'mustnt', "needn't", 'neednt'
+]);
+const EMBEDDED_PAST_PARTICIPLES = new Set(['signed', 'issued', 'dated', 'completed', 'submitted', 'uploaded', 'received', 'printed', 'filled']);
+
+function polarityTokensWithOffsets(text) {
+  const normalized = stripAccents(String(text || '')).replace(/[‘’]/g, "'");
+  const tokens = [];
+  for (const m of normalized.matchAll(/[A-Za-z]+(?:'[A-Za-z]+)?/g)) {
+    tokens.push({ w: m[0].toLowerCase(), start: m.index, end: m.index + m[0].length });
+  }
+  return { normalized, tokens };
+}
+
+function polarityGovernorWord(w) {
+  return ACTION_WORDS.has(w) || POSITIVE_STATE.has(w) || NEGATIVE_STATE.has(w) || INSTRUCTION_NEED_WORDS.has(w);
+}
+
+function embeddedPredicateAt(tokens, subjectIndex) {
+  for (let i = subjectIndex + 1; i < Math.min(tokens.length, subjectIndex + 6); i += 1) {
+    const w = tokens[i].w;
+    if (EMBEDDED_FINITE_WORDS.has(w) || polarityGovernorWord(w) || EMBEDDED_PAST_PARTICIPLES.has(w)) return true;
+  }
+  return false;
+}
+
+function explicitRelativeHasPredicate(tokens, markerIndex) {
+  const next = tokens[markerIndex + 1]?.w;
+  if (!next || ['a', 'an', 'the', 'this', 'that', 'these', 'those'].includes(next)) return false;
+  for (let i = markerIndex + 1; i < Math.min(tokens.length, markerIndex + 6); i += 1) {
+    const w = tokens[i].w;
+    if (EMBEDDED_FINITE_WORDS.has(w) || polarityGovernorWord(w) || EMBEDDED_PAST_PARTICIPLES.has(w)) return true;
+    if (EMBEDDED_ZERO_SUBJECTS.has(w) && embeddedPredicateAt(tokens, i)) return true;
+  }
+  return false;
+}
+
+function governorBefore(tokens, index) {
+  for (let i = index - 1; i >= 0; i -= 1) if (polarityGovernorWord(tokens[i].w)) return i;
+  return -1;
+}
+
+function governedObjectBetween(tokens, governor, subject) {
+  const emptyWords = new Set([...INSTRUCTION_NEED_FUNCTION_WORDS, 'a', 'an', 'the', 'your', 'yours', 'my', 'our', 'their', 'his', 'her', 'its']);
+  for (let i = governor + 1; i < subject; i += 1) if (!emptyWords.has(tokens[i].w)) return true;
+  return false;
+}
+
+function matrixStateTokenAfter(tokens, start) {
+  let sawEmbeddedPredicate = false;
+  for (let i = start + 1; i < tokens.length; i += 1) {
+    const w = tokens[i].w;
+    if ((POSITIVE_STATE.has(w) || NEGATIVE_STATE.has(w)) && sawEmbeddedPredicate) {
+      let groupStart = i;
+      while (groupStart - 1 > start) {
+        const before = tokens[groupStart - 1].w;
+        if (!EMBEDDED_FINITE_WORDS.has(before) && !['not', 'never', 'no', ...NEED_INTERVENING_ADVERBS].includes(before)) break;
+        groupStart -= 1;
+      }
+      return groupStart;
+    }
+    if (EMBEDDED_FINITE_WORDS.has(w) || ACTION_WORDS.has(w) || EMBEDDED_PAST_PARTICIPLES.has(w)) sawEmbeddedPredicate = true;
+  }
+  return -1;
+}
+
+function matrixClauseParts(text) {
+  const { normalized, tokens } = polarityTokensWithOffsets(text);
+  let span = null;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const w = tokens[i].w;
+    if (['that', 'which', 'who', 'whom', 'whose'].includes(w) && explicitRelativeHasPredicate(tokens, i)) {
+      if (governorBefore(tokens, i) >= 0) span = [tokens[i].start, normalized.length];
+      else {
+        const matrixStart = matrixStateTokenAfter(tokens, i);
+        if (matrixStart >= 0) span = [tokens[i].start, tokens[matrixStart].start];
+      }
+      if (span) break;
+    }
+    if (EMBEDDED_ZERO_SUBJECTS.has(w) && embeddedPredicateAt(tokens, i)) {
+      const governor = governorBefore(tokens, i);
+      if (governor >= 0 && governedObjectBetween(tokens, governor, i)) {
+        span = [tokens[i].start, normalized.length];
+        break;
+      }
+      if (i > 0 && !INSTRUCTION_NEED_FUNCTION_WORDS.has(tokens[i - 1].w)) {
+        const matrixStart = matrixStateTokenAfter(tokens, i);
+        if (matrixStart >= 0) {
+          span = [tokens[i].start, tokens[matrixStart].start];
+          break;
+        }
+      }
+    }
+  }
+  return {
+    matrixText: span ? `${normalized.slice(0, span[0])} ${normalized.slice(span[1])}` : normalized,
+    embeddedText: span ? normalized.slice(span[0], span[1]) : ''
+  };
+}
+
+function matrixInstructionPolarityCore(text) {
+  const parts = matrixClauseParts(text);
+  return {
+    matrix: instructionPolarityCore(parts.matrixText),
+    embedded: instructionPolarityCore(parts.embeddedText)
+  };
+}
+
+function singlePolarityValue(polarity) {
+  if (!polarity) return null;
+  if (polarity.negative && !polarity.positive) return 'negative';
+  if (polarity.positive && !polarity.negative) return 'positive';
+  return null;
+}
+
 function controlledYetPolarity(text) {
   YET_COMPLEMENT_SEQUENCE_RE.lastIndex = 0;
   let m;
@@ -727,21 +875,26 @@ const POLARITY_SYNONYM_MAP = new Map([
   ['estudiantil', 'student']
 ]);
 
-function polarityWordKey(w) {
+const SHORT_FINAL_S_WORDS = new Set(['is', 'as', 'us', 'his', 'was', 'has', 'yes', 'its', 'bus', 'gas', 'use']);
+
+function polarityWordKey(w, surface = w) {
   let stem = w;
-  if (w.length > 4 && w.endsWith('ies')) stem = `${w.slice(0, -3)}y`;
+  const acronymPlural = surface.length > 2 && /^[A-Z]{2,}s$/.test(surface);
+  if ((acronymPlural || w === 'ids') && !SHORT_FINAL_S_WORDS.has(w)) stem = w.slice(0, -1);
+  else if (w.length > 4 && w.endsWith('ies')) stem = `${w.slice(0, -3)}y`;
   else if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss')) stem = w.slice(0, -1);
   return POLARITY_SYNONYM_MAP.get(stem) || stem;
 }
 
 function polarityWordEntries(text) {
-  const rawWords = wordsOf(text);
-  const words = rawWords.map(polarityWordKey);
+  const surfaces = wordSurfacesOf(text);
+  const rawWords = surfaces.map((w) => w.toLowerCase());
+  const words = rawWords.map((w, index) => polarityWordKey(w, surfaces[index]));
   const entries = words.map((w, index) => ({
     w, rawW: rawWords[index], index, next: words[index + 1], rawNext: rawWords[index + 1], nextNext: words[index + 2], rawNextNext: rawWords[index + 2]
   }));
   return entries.filter(({ w, index }) => {
-    if ((w.length > 2 || w === 'id') && !POLARITY_MATCH_STOP.has(w)) return true;
+    if ((w.length > 2 || w === 'id' || w === 'po') && !POLARITY_MATCH_STOP.has(w)) return true;
     if (!POLARITY_CONTEXTUAL_MODIFIER_WORDS.has(w)) return false;
     return Boolean(words[index + 1] && POLARITY_GENERIC_OBJECT_WORDS.has(words[index + 1]));
   });
@@ -799,18 +952,46 @@ function scopedClauses(text) {
   const sentences = splitSentences(text);
   const ranges = sentences.length ? sentences : [{ text, start: 0, end: text.length }];
   return ranges.flatMap((sentence) => {
-    let inherited = null;
-    return splitClauses(sentence.text).map((c) => {
-      const priorInherited = inherited;
+    const clauses = splitClauses(sentence.text).map((c) => {
       const raw = instructionPolarity(c.text);
-      const own = controlledYetPolarity(c.text) || (raw.negative && !raw.positive ? 'negative' : raw.positive && !raw.negative ? 'positive' : null);
+      const matrixPolarity = matrixInstructionPolarityCore(c.text);
+      const matrixRaw = matrixPolarity.matrix;
+      const embeddedRaw = matrixPolarity.embedded;
+      const localPolarity = controlledYetPolarity(c.text) || singlePolarityValue(matrixRaw) || singlePolarityValue(raw);
+      const isCondition = c.boundary === 'if' || c.boundary === 'unless';
+      return {
+        ...c,
+        start: sentence.start + c.start,
+        end: sentence.start + c.end,
+        raw,
+        matrixRaw,
+        embeddedRaw,
+        embeddedPolarity: singlePolarityValue(embeddedRaw),
+        localPolarity,
+        role: isCondition ? 'condition' : 'main',
+        conditionType: isCondition ? c.boundary : null
+      };
+    });
+    const attachedMainPolarity = (index) => {
+      const before = clauses.slice(0, index).some((c) => c.role === 'main');
+      const indexes = before
+        ? [...Array(index).keys()].reverse()
+        : clauses.slice(index + 1).map((_, offset) => index + 1 + offset);
+      for (const i of indexes) if (clauses[i].role === 'main') return clauses[i].localPolarity;
+      return null;
+    };
+    let inherited = null;
+    return clauses.map((c, index) => {
+      const priorInherited = inherited;
+      const own = c.localPolarity;
+      const attached = c.role === 'condition' ? attachedMainPolarity(index) : null;
       if (c.boundary === 'contrast') inherited = null;
-      else if (c.boundary === 'if') inherited = !own && priorInherited === 'negative' ? 'negative' : null;
-      const negativeUnless = c.boundary === 'unless' && inherited === 'negative';
+      else if (c.boundary === 'if') inherited = !own && (priorInherited === 'negative' || attached === 'negative') ? 'negative' : null;
+      const negativeUnless = c.conditionType === 'unless' && (attached === 'negative' || (!attached && inherited === 'negative'));
       const polarity = negativeUnless ? 'negative' : own || inherited;
       if (!negativeUnless && own) inherited = own;
-      else if (!negativeUnless && raw.positive && raw.negative) inherited = null;
-      return { ...c, start: sentence.start + c.start, end: sentence.start + c.end, raw, polarity };
+      else if (!negativeUnless && c.raw.positive && c.raw.negative) inherited = null;
+      return { ...c, polarity };
     });
   });
 }
@@ -832,6 +1013,46 @@ function actionWordsOf(text) {
   return wordsOf(text).filter((w) => ACTION_WORDS.has(w));
 }
 
+function polarityValuesCompatible(a, b) {
+  return !a || !b || a === b;
+}
+
+function localPolarityCompatible(a, b) {
+  return polarityValuesCompatible(a.localPolarity || a.polarity, b.localPolarity || b.polarity);
+}
+
+function supportingRoleMatch(cc, sc) {
+  if (sc.role !== cc.role) return false;
+  if (cc.role === 'condition' && sc.conditionType !== cc.conditionType) return false;
+  return localPolarityCompatible(cc, sc);
+}
+
+function embeddedPolarityCompatible(a, b) {
+  return !a.embeddedPolarity || !b.embeddedPolarity || a.embeddedPolarity === b.embeddedPolarity;
+}
+
+function supportingStructuralMatch(cc, sc) {
+  return supportingRoleMatch(cc, sc) && embeddedPolarityCompatible(cc, sc);
+}
+
+function structuralRoleConflict(cc, sourceClauses) {
+  const related = sourceClauses.filter((sc) => polarityRelated(cc.text, sc.text));
+  if (!related.length) return false;
+  if (cc.role === 'condition') {
+    const conditions = related.filter((sc) => sc.role === 'condition');
+    if (conditions.length) {
+      const supported = conditions.some((sc) => supportingStructuralMatch(cc, sc));
+      const mismatched = conditions.some((sc) => !supportingStructuralMatch(cc, sc));
+      if (!supported && mismatched) return true;
+    }
+  }
+  const embeddedMismatches = related.filter((sc) => sc.role === cc.role && !embeddedPolarityCompatible(cc, sc));
+  if (embeddedMismatches.length && !related.some((sc) => supportingStructuralMatch(cc, sc))) return true;
+  const roleMismatches = related.filter((sc) => sc.role !== cc.role && cc.localPolarity && sc.localPolarity);
+  if (!roleMismatches.length) return false;
+  return !related.some((sc) => supportingStructuralMatch(cc, sc));
+}
+
 export function polarityConflict(claimText, citedText) {
   const claimClauses = scopedClauses(claimText);
   const sourceClauses = scopedClauses(citedText);
@@ -839,6 +1060,7 @@ export function polarityConflict(claimText, citedText) {
   const sourcePositive = source.positive && !source.negative;
   const sourceNegative = source.negative && !source.positive;
   for (const cc of claimClauses) {
+    if (structuralRoleConflict(cc, sourceClauses)) return true;
     const polarities = cc.polarity ? [cc.polarity] : [];
     for (const polarity of polarities) {
       let related = sourceClauses.filter((sc) => polarityRelated(cc.text, sc.text));

@@ -35,6 +35,27 @@ function analyzeSummaryClaim(sourceText, summaryText, sources = [1, 2]) {
   }, splitSentences(sourceText));
 }
 
+function verifySummaryAndAction(sourceText, claimText, actionText = claimText) {
+  const sentences = splitSentences(sourceText);
+  const quote = sentences[0].text.replace(/[.!?]$/, '');
+  return {
+    summary: verifySummaryLine({ text: claimText, sources: sentences.map((s) => s.n) }, sentences),
+    action: verifyClaim({ text: actionText, source: 1, quote }, sentences)
+  };
+}
+
+function assertSummaryAndActionReason(result, reason) {
+  assert.equal(result.summary.ok, false);
+  assert.equal(result.summary.reason, reason);
+  assert.equal(result.action.ok, false);
+  assert.equal(result.action.reason, reason);
+}
+
+function assertSummaryAndActionVerify(result) {
+  assert.equal(result.summary.ok, true, JSON.stringify(result.summary));
+  assert.equal(result.action.ok, true, JSON.stringify(result.action));
+}
+
 test('splits lines into numbered sentences with offsets', () => {
   assert.equal(S.length, 3);
   assert.deepEqual(S.map((s) => s.n), [1, 2, 3]);
@@ -2050,5 +2071,90 @@ test('synonym adjectives before gerund compounds are not plural heads', () => {
       ['documents', 'Photos']
     ], text);
     assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'), text);
+  }
+});
+
+test('clause boundaries never split inside emails urls or hyphenated tokens', () => {
+  const protectedTexts = [];
+  for (const keyword of ['if', 'unless', 'but', 'however', 'yet']) {
+    protectedTexts.push(`Email office-${keyword}-x@example.org with questions.`);
+    protectedTexts.push(`Use office-${keyword}-needed for instructions.`);
+  }
+  protectedTexts.push(
+    'Visit example.org/office-if-needed for instructions.',
+    'Visit example.org/search?filter=if for instructions.',
+    'Visit example.org/office-unless-needed for instructions.'
+  );
+  for (const text of protectedTexts) assert.equal(splitClauses(text).length, 1, text);
+
+  assert.deepEqual(splitClauses('Bring a passport if you bring ID.').map((c) => c.text), ['Bring a passport', 'you bring ID.']);
+  assert.deepEqual(splitClauses('Bring a passport unless you bring ID.').map((c) => c.text), ['Bring a passport', 'you bring ID.']);
+});
+
+test('email purpose survives clause-boundary keywords inside an email address', () => {
+  const source = 'Email office-if-needed@example.org with questions.';
+  const changedPurpose = 'Email office-if-needed@example.org the application as a PDF.';
+  const bad = verifySummaryAndAction(source, changedPurpose);
+  assertSummaryAndActionReason(bad, 'token-not-in-source');
+  assert.equal(bad.summary.token?.kind, 'email-context');
+  assert.equal(bad.action.token?.kind, 'email-context');
+
+  assertSummaryAndActionVerify(verifySummaryAndAction(source, 'Email office-if-needed@example.org with questions.'));
+});
+
+test('main clause polarity ignores embedded relative clause negation', () => {
+  for (const [source, claim] of [
+    ['Do not bring the ID.', "Bring the ID you don't use online."],
+    ['Do not submit the form.', 'Submit the form you did not sign.'],
+    ['Bring the ID.', 'Do not bring the ID you use online.'],
+    ['Bring the ID you use online.', "Bring the ID you don't use online."]
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+
+  for (const [source, claim] of [
+    ["Bring the ID you don't use online.", "Bring the ID you don't use online."],
+    ['Do not submit forms that do not list a street address.', 'Do not submit forms that do not list a street address.'],
+    ['Do not submit forms that do not list a street address.', 'Do not submit forms which do not list a street address.'],
+    ['Do not submit forms that do not list a street address.', "Do not submit forms that don't list a street address."]
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction(source, claim));
+
+  const conditionalSource = 'Do not bring a passport if you bring a birth certificate. Bring a birth certificate.';
+  const conditionalSentences = splitSentences(conditionalSource);
+  const conditionalClaim = 'Do not bring a passport if you bring a birth certificate.';
+  assert.equal(verifySummaryLine({ text: conditionalSource, sources: [1, 2] }, conditionalSentences).ok, true);
+  assert.equal(verifyClaim({ text: conditionalClaim, source: 1, quote: conditionalClaim.slice(0, -1) }, conditionalSentences).ok, true);
+});
+
+test('conditional roles and local exception polarity are preserved', () => {
+  for (const [source, claim] of [
+    ['Bring a passport if you do not bring ID.', 'Do not bring ID if you bring a passport.'],
+    ['If you bring a passport, do not bring ID.', 'Bring a passport if you do not bring ID.'],
+    ['Bring a passport if you bring ID.', 'Bring ID if you bring a passport.'],
+    ['Do not bring a passport unless you bring a birth certificate.', 'Do not bring a passport unless you do not bring a birth certificate.'],
+    ['Unless you bring a birth certificate, do not bring a passport.', 'Unless you do not bring a birth certificate, do not bring a passport.'],
+    ['Bring a passport if you bring ID.', 'Bring a passport unless you bring ID.']
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+
+  for (const [source, claim] of [
+    ['If you do not bring ID, bring a passport.', 'Bring a passport if you do not bring ID.'],
+    ['Bring a passport if you do not bring ID.', 'If you do not bring ID, bring a passport.'],
+    ['Unless you bring a birth certificate, do not bring a passport.', 'Do not bring a passport unless you bring a birth certificate.'],
+    ['Do not bring a passport unless you bring a birth certificate.', 'Unless you bring a birth certificate, do not bring a passport.']
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction(source, claim));
+});
+
+test('short acronym plurals normalize without swallowing short words', () => {
+  const source = 'No IDs are allowed. Submit the form.';
+  assertSummaryAndActionReason(verifySummaryAndAction(source, 'Bring ID. Submit the form.', 'Bring ID.'), 'polarity-conflict');
+  assertSummaryAndActionReason(verifySummaryAndAction('Bring IDs to the office.', 'Do not bring ID.'), 'polarity-conflict');
+  assert.equal(polarityConflict('Do not bring ID.', 'Bring IDs.'), true);
+  assert.equal(polarityConflict('Bring ID.', 'No ids are allowed.'), true);
+
+  for (const [plural, singular] of [['IDs', 'ID'], ['PDFs', 'PDF'], ['PINs', 'PIN'], ['TINs', 'TIN'], ['POs', 'PO'], ['FAQs', 'FAQ'], ['URLs', 'URL']]) {
+    assert.equal(polarityConflict(`Bring ${singular}.`, `No ${plural} are allowed.`), true, plural);
+  }
+
+  assertSummaryAndActionVerify(verifySummaryAndAction('Bring IDs to the office. Submit the form.', 'Bring ID. Submit the form.', 'Bring ID.'));
+  for (const word of ['bus', 'gas']) {
+    assertSummaryAndActionReason(verifySummaryAndAction(`Do not bring the ${word}. Bring ID.`, `Bring the ${word}.`), 'polarity-conflict');
   }
 });
