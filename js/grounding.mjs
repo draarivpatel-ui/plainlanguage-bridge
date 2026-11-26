@@ -549,18 +549,21 @@ const ACTION_WORDS = new Set(['bring', 'turn', 'submit', 'return', 'sign', 'comp
   'wear', 'pay', 'carry', 'open', 'close', 'enter', 'leave', 'report', 'print', 'upload', 'arrive', 'take', 'make', 'receive', 'accept',
   'traiga', 'traer', 'llevar', 'lleve', 'entregar', 'entregue', 'firmar', 'firme', 'enviar', 'envie', 'asistir', 'registrar', 'registrese', 'inscribirse']);
 const NEGATIVE_STATE = new Set(['prohibited', 'forbidden', 'optional', 'prohibido', 'prohibida', 'prohibidos', 'prohibidas', 'opcional']);
-const POSITIVE_STATE = new Set(['allowed', 'permitted', 'required', 'needed', 'necessary', 'permitido', 'permitida', 'requerido', 'requerida', 'requiere', 'requieren', 'necesario', 'necesaria', 'obligatorio', 'obligatoria']);
+const POSITIVE_STATE = new Set(['allowed', 'permitted', 'required', 'require', 'requires', 'needed', 'necessary', 'permitido', 'permitida', 'requerido', 'requerida', 'requiere', 'requieren', 'necesario', 'necesaria', 'obligatorio', 'obligatoria']);
 const EXEMPTION_PHRASE_RE = /(?:^|\s)(?:do not need to|does not need to|don't need to|dont need to|need not|no hace falta|no se requiere|no es necesario)(?:\s|$)/;
 
 function wordsOf(text) {
   return stripAccents(String(text || '').toLowerCase()).replace(/[‘’]/g, "'").match(/[a-z]+(?:'[a-z]+)?/g) || [];
 }
 
+const NEGATIVE_CONTRACTION_TAIL_RE = new RegExp(String.raw`(?:^|\s)(?:isn'?t|aren'?t|wasn'?t|weren'?t|doesn'?t|don'?t|didn'?t|haven'?t|hasn'?t|hadn'?t|won'?t|wouldn'?t|shouldn'?t|couldn'?t|can'?t|cannot|mustn'?t|needn'?t|shan'?t|ain'?t)(?:\s+[a-z]+){0,4}$`);
+
 function negatedBefore(words, index, stateWord = false) {
   const prev = words.slice(Math.max(0, index - 6), index);
   const tail = prev.join(' ');
   if (!tail) return false;
   if (/\bnot(?:\s+[a-z]+){0,4}$/.test(tail)) return true;
+  if (NEGATIVE_CONTRACTION_TAIL_RE.test(tail)) return true;
   if (/(?:don't|dont|doesn't|doesnt|never|cannot|can't)(?:\s+[a-z]+){0,3}$/.test(tail)) return true;
   if (/(?:^|\s)no(?:\s+[a-z]+){0,1}$/.test(tail)) return true;
   if (/(?:^|\s)no\s+hace\s+falta(?:\s+[a-z]+){0,2}$/.test(tail)) return true;
@@ -573,17 +576,39 @@ function negatedBefore(words, index, stateWord = false) {
 }
 
 const INSTRUCTION_NEED_WORDS = new Set(['need', 'needs']);
-const INSTRUCTION_NEED_NOUN_LEAD_WORDS = new Set([
-  'a', 'an', 'the', 'this', 'that', 'any', 'every', 'each', 'some', 'such', 'your', 'our', 'my', 'their', 'his', 'her', 'its',
-  'real', 'urgent', 'financial', 'unmet', 'medical', 'special', 'specific'
+const INSTRUCTION_NEED_SUBJECT_WORDS = new Set([
+  'you', 'we', 'they', 'he', 'she', 'i', 'student', 'students', 'applicant', 'applicants', 'family', 'families', 'parent', 'parents',
+  'guardian', 'guardians', 'child', 'children', 'member', 'members', 'volunteer', 'volunteers', 'visitor', 'visitors', 'staff',
+  'everyone', 'anyone', 'people', 'person', 'who', 'that', 'also', 'still', 'will', 'may', 'might', 'nurse', 'nurses', 'teacher',
+  'teachers', 'counselor', 'counselors', 'office', 'school', 'schools', 'district', 'districts', 'program', 'programs', 'clinic',
+  'clinics', 'coach', 'coaches', 'sponsor', 'sponsors', 'administrator', 'administrators', 'someone', 'somebody', 'anybody', 'everybody'
 ]);
+const INSTRUCTION_NEED_OBJECT_STARTERS = new Set(['to', 'a', 'an', 'the', 'your', 'this', 'these', 'one', 'two', 'both', 'all']);
+const INSTRUCTION_NEED_INTRANSITIVE_COMPLEMENTS = new Set(['arise', 'arises', 'exist', 'exists', 'occur', 'occurs', 'grow', 'grows', 'change', 'changes']);
+const INSTRUCTION_NEED_FUNCTION_WORDS = new Set([
+  'about', 'after', 'although', 'also', 'and', 'are', 'as', 'at', 'be', 'because', 'been', 'before', 'being', 'but', 'by', 'can',
+  'could', 'did', 'do', 'does', 'even', 'except', 'for', 'from', 'had', 'has', 'have', 'he', 'her', 'here', 'him', 'his', 'however',
+  'i', 'if', 'in', 'into', 'is', 'it', 'its', 'just', 'me', 'might', 'must', 'never', 'no', 'not', 'of', 'on', 'only', 'or',
+  'please', 'quite', 'really', 'shall', 'she', 'should', 'since', 'so', 'still', 'than', 'that', 'their', 'them', 'then', 'there',
+  'these', 'they', 'this', 'those', 'through', 'to', 'unless', 'until', 'us', 'was', 'we', 'were', 'when', 'while', 'who', 'whom',
+  'whose', 'will', 'with', 'without', 'would', 'yet', 'you', 'your'
+]);
+
+function instructionNeedHasObjectComplement(next) {
+  if (!next) return false;
+  if (INSTRUCTION_NEED_OBJECT_STARTERS.has(next)) return true;
+  if (INSTRUCTION_NEED_INTRANSITIVE_COMPLEMENTS.has(next)) return false;
+  if (ACTION_WORDS.has(next) || INSTRUCTION_NEED_FUNCTION_WORDS.has(next)) return false;
+  return true;
+}
 
 function instructionPolarityAt(words, index) {
   const w = words[index];
   if (INSTRUCTION_NEED_WORDS.has(w)) {
     const needNegatedAfter = ['not', 'no', 'never'].includes(words[index + 1]);
     if (negatedBefore(words, index) || needNegatedAfter) return 'negative';
-    return INSTRUCTION_NEED_NOUN_LEAD_WORDS.has(words[index - 1]) ? null : 'positive';
+    if (!INSTRUCTION_NEED_SUBJECT_WORDS.has(words[index - 1])) return null;
+    return instructionNeedHasObjectComplement(words[index + 1]) ? 'positive' : null;
   }
   if (ACTION_WORDS.has(w)) return negatedBefore(words, index) ? 'negative' : 'positive';
   if (NEGATIVE_STATE.has(w)) return 'negative';
@@ -617,7 +642,10 @@ function controlledYetPolarity(text) {
 
 const POLARITY_MATCH_STOP = new Set([
   ...ACTION_WORDS, ...NEGATIVE_STATE, ...POSITIVE_STATE,
-  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'but', 'by', 'can', 'cannot', "can't", 'could', 'did', 'do', 'does', "don't", 'dont',
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'but', 'by', 'can', 'cannot', "can't", 'cant', 'could', 'did', 'do', 'does', "don't", 'dont',
+  "isn't", 'isnt', "aren't", 'arent', "wasn't", 'wasnt', "weren't", 'werent', "doesn't", 'doesnt', "didn't", 'didnt', "haven't", 'havent',
+  "hasn't", 'hasnt', "hadn't", 'hadnt', "won't", 'wont', "wouldn't", 'wouldnt', "shouldn't", 'shouldnt', "couldn't", 'couldnt', "mustn't", 'mustnt',
+  "needn't", 'neednt', "shan't", 'shant', "ain't", 'aint',
   'for', 'from', 'had', 'has', 'have', 'here', 'if', 'in', 'into', 'is', 'it', 'its', 'may', 'must', 'never', 'no', 'not', 'of', 'on', 'or',
   'please', 'shall', 'should', 'than', 'that', 'the', 'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'through', 'to', 'until',
   'was', 'we', 'were', 'will', 'with', 'would', 'you', 'your', 'yours', 'student', 'students', 'family', 'families', 'parent', 'parents', 'guardian',
@@ -636,6 +664,10 @@ const POLARITY_MODIFIER_WORDS = new Set(['extra', 'one', 'two', 'three', 'first'
 const POLARITY_PURE_ADJECTIVES = new Set(['extra', 'one', 'two', 'three', 'first', 'signed', 'completed', 'valid', 'current', 'official', 'new', 'old',
   'recent', 'blank', 'printed', 'digital', 'medical', 'federal', 'local']);
 const POLARITY_CONTEXTUAL_MODIFIER_WORDS = new Set(['student', 'students', 'parent', 'parents', 'guardian', 'guardians', 'family', 'families', 'child', 'children', 'staff']);
+const POLARITY_POST_NOMINAL_WORDS = new Set([
+  'taken', 'made', 'issued', 'dated', 'sent', 'given', 'received', 'attached', 'enclosed', 'uploaded', 'submitted', 'printed', 'signed',
+  'showing', 'with', 'from', 'without', 'before', 'after', 'that', 'which'
+]);
 const POLARITY_SYNONYM_MAP = new Map([
   ['additional', 'extra'],
   ['spare', 'extra'],
@@ -670,8 +702,9 @@ function polarityWordKey(w) {
 }
 
 function polarityWordEntries(text) {
-  const words = wordsOf(text).map(polarityWordKey);
-  const entries = words.map((w, index) => ({ w, index, next: words[index + 1] }));
+  const rawWords = wordsOf(text);
+  const words = rawWords.map(polarityWordKey);
+  const entries = words.map((w, index) => ({ w, index, next: words[index + 1], rawNext: rawWords[index + 1] }));
   return entries.filter(({ w, index }) => {
     if ((w.length > 2 || w === 'id') && !POLARITY_MATCH_STOP.has(w)) return true;
     if (!POLARITY_CONTEXTUAL_MODIFIER_WORDS.has(w)) return false;
@@ -683,14 +716,21 @@ function polarityContentWords(text) {
   return new Set(polarityWordEntries(text).map(({ w }) => w));
 }
 
+function polarityFollowingWordCanBeNoun(next, rawNext = next) {
+  if (!next || POLARITY_MATCH_STOP.has(next)) return false;
+  const raw = rawNext || next;
+  if (raw.endsWith('ing')) return false;
+  return !POLARITY_POST_NOMINAL_WORDS.has(raw);
+}
+
 function polarityHeadWords(text) {
   const out = new Set();
-  for (const { w, next } of polarityWordEntries(text)) {
+  for (const { w, next, rawNext } of polarityWordEntries(text)) {
     if (!POLARITY_MODIFIER_WORDS.has(w)) {
       out.add(w);
       continue;
     }
-    if (!POLARITY_PURE_ADJECTIVES.has(w) && (!next || POLARITY_MATCH_STOP.has(next))) out.add(w);
+    if (!POLARITY_PURE_ADJECTIVES.has(w) && !polarityFollowingWordCanBeNoun(next, rawNext)) out.add(w);
   }
   return out;
 }
