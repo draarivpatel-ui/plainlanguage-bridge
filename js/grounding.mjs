@@ -104,9 +104,10 @@ export function splitSentences(text) {
   return out;
 }
 
-const CLAUSE_CONTRAST = String.raw`(?:but|however|while|although|though|except|yet|pero|sin\s+embargo|aunque)`;
-const CLAUSE_SPLIT_RE = new RegExp(String.raw`;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'gi');
-const CLAUSE_ANY_BOUNDARY_RE = new RegExp(String.raw`;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'i');
+const CLAUSE_CONTRAST = String.raw`(?:but|however|while|although|though|except|pero|sin\s+embargo|aunque)`;
+const CLAUSE_PUNCTUATED_YET = String.raw`[,;]\s*yet\b`;
+const CLAUSE_SPLIT_RE = new RegExp(String.raw`${CLAUSE_PUNCTUATED_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'gi');
+const CLAUSE_ANY_BOUNDARY_RE = new RegExp(String.raw`${CLAUSE_PUNCTUATED_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'i');
 const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would|due|required|prohibited|closes?|opens?|ends?|starts?|begins?)\b/i;
 
 function looksLikeClause(fragment) {
@@ -290,13 +291,14 @@ const EMAIL_INQUIRY_RE = /\b(?:for\s+questions|with\s+questions|questions?|help(
 const EMAIL_STRONG_SUBMISSION_RE = /\b(?:submit|turn\s+in|return|deliver|apply|register|entregar|enviar|envie|registrar|inscribirse)\b/;
 const EMAIL_SEND_RE = /\b(?:send|email|mail)\b/;
 const EMAIL_SUBMISSION_OBJECT_RE = /\b(?:applications?|registrations?|forms?|submissions?|documents?|paperwork|permission|solicitud|solicitudes|formularios?|documentos?|registros?)\b/;
-const EMAIL_QUESTION_TOPIC_RE = /\b(?:questions?|preguntas?)\s+(?:about|regarding|concerning|sobre)\s+(?:the\s+|your\s+|la\s+|las\s+|el\s+|los\s+)?(?:applications?|forms?|submissions?|documents?|paperwork|solicitud|solicitudes|formularios?|documentos?)\b/;
+const EMAIL_QUESTION_TOPIC_STRIP_RE = /\b(?:questions?|inquir(?:y|ies)|preguntas?)\s+(?:about|regarding|concerning|sobre)\s+(?:the\s+|your\s+|la\s+|las\s+|el\s+|los\s+)?(?:applications?|forms?|submissions?|documents?|paperwork|solicitud|solicitudes|formularios?|documentos?)\b/g;
 
 function emailContextAt(text, at) {
   const piece = clauseAt(String(text || ''), at).text;
   const low = stripAccents(piece.toLowerCase());
+  const withoutQuestionTopics = low.replace(EMAIL_QUESTION_TOPIC_STRIP_RE, ' ');
   const strong = EMAIL_STRONG_SUBMISSION_RE.test(low);
-  const sendWithObject = EMAIL_SEND_RE.test(low) && EMAIL_SUBMISSION_OBJECT_RE.test(low) && !EMAIL_QUESTION_TOPIC_RE.test(low);
+  const sendWithObject = EMAIL_SEND_RE.test(withoutQuestionTopics) && EMAIL_SUBMISSION_OBJECT_RE.test(withoutQuestionTopics);
   return {
     submission: strong || sendWithObject,
     inquiry: EMAIL_INQUIRY_RE.test(low)
@@ -363,7 +365,7 @@ const FULL_PAIR_EN = new RegExp(String.raw`\b${MONTH_WORD}\.?\s+(\d{1,2})(?:st|n
 const FULL_PAIR_ES = new RegExp(String.raw`\b(\d{1,2})\s+de\s+${MONTH_WORD}\s+de\s+(\d{4})\b`, 'g');
 const FULL_PAIR_NUM = /\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/g;
 const FULL_PAIR_ISO = /\b(\d{4})-(\d{2})-(\d{2})\b(?![tT:\w-])/g;
-const FULL_ISO_DATETIME = /\b(\d{4})-(\d{2})-(\d{2})[tT](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?([zZ]|[+-]\d{2}:?\d{2})?\b(?![:\w+-]|\.(?=\d))/g;
+const FULL_ISO_DATETIME = /\b(\d{4})-(\d{2})-(\d{2})[tT](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?([zZ]|[+-]\d{2}(?::?\d{2})?)?\b(?![:\w+-]|\.(?=\d))/g;
 const ISO_DATETIME_DATE_RE = /\b(\d{4})-(\d{2})-(\d{2})(?=[tT]\d{2}:\d{2})/g;
 
 function fullYear(y) {
@@ -376,7 +378,7 @@ function validIsoZone(zone) {
   if (/^[zZ]$/.test(zone)) return true;
   const compact = zone.replace(':', '');
   const hour = Number(compact.slice(1, 3));
-  const minute = Number(compact.slice(3, 5));
+  const minute = Number(compact.length > 3 ? compact.slice(3, 5) : '00');
   return hour <= 14 && minute <= 59 && (hour < 14 || minute === 0);
 }
 
@@ -384,7 +386,8 @@ function isoZoneKey(zone) {
   if (!zone) return '';
   if (/^[zZ]$/.test(zone)) return 'Z';
   const compact = zone.replace(':', '');
-  return `${compact.slice(0, 3)}:${compact.slice(3, 5)}`;
+  const minute = compact.length > 3 ? compact.slice(3, 5) : '00';
+  return `${compact.slice(0, 3)}:${minute}`;
 }
 
 function isoDateTimeKey(match) {

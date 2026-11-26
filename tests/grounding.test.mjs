@@ -382,12 +382,17 @@ test('complete ISO datetimes are atomic and cannot recombine parts of two dateti
 });
 
 test('contrastive clause connectors split with or without commas', () => {
-  for (const word of ['but', 'however', 'while', 'although', 'though', 'except', 'yet', 'pero', 'sin embargo', 'aunque']) {
+  for (const word of ['but', 'however', 'while', 'although', 'though', 'except', 'pero', 'sin embargo', 'aunque']) {
     for (const comma of ['', ',']) {
       const text = `No birth certificate is required${comma} ${word} bring your student card`;
       assert.deepEqual(splitClauses(text).map((c) => c.text), ['No birth certificate is required', 'bring your student card'], `${word} with comma ${JSON.stringify(comma)}`);
     }
   }
+  for (const mark of [',', ';']) {
+    const text = `No birth certificate is required${mark} yet bring your student card`;
+    assert.deepEqual(splitClauses(text).map((c) => c.text), ['No birth certificate is required', 'bring your student card'], `yet after ${mark}`);
+  }
+  assert.deepEqual(splitClauses('No birth certificate is required yet bring your student card').map((c) => c.text), ['No birth certificate is required yet bring your student card']);
 
   const sentences = splitSentences('No birth certificate is required but bring your student card.');
   assert.equal(verifyClaim({ text: 'Bring your birth certificate.', source: 1, quote: 'No birth certificate is required' }, sentences).reason, 'polarity-conflict');
@@ -417,4 +422,58 @@ test('ISO datetime fractions and timezone suffixes stay atomic', () => {
   assert.equal(findUnsupportedToken('The session is 2026-03-04t09:00:30.125+05:30.', precise), null);
   assert.equal(findUnsupportedToken('The session is 2026-03-04T09:00:30.126+05:30.', precise).kind, 'date');
   assert.equal(findUnsupportedToken('The session is 2026-03-05T09:00:30.125+05:30.', precise).kind, 'date');
+});
+
+test('adverbial not yet does not split or lose the exemption', () => {
+  const text = 'You are not yet required to bring your passport.';
+  assert.deepEqual(splitClauses(text).map((c) => c.text), [text]);
+  assert.deepEqual(splitClauses('You have not yet been required to bring your passport.').map((c) => c.text), ['You have not yet been required to bring your passport.']);
+  const sentences = splitSentences(text);
+  const quote = 'You are not yet required to bring your passport';
+  const analysis = {
+    summary: [], deadlines: [], contacts: [],
+    actions: [{ text: 'Bring your passport.', source: 1, quote }],
+    documents: [{ text: 'Passport', source: 1, quote }]
+  };
+  const r = verifyAnalysis(analysis, sentences);
+  assert.equal(r.verified.actions.length, 0);
+  assert.equal(r.verified.documents.length, 0);
+  assert.deepEqual(r.unverified.map((x) => x.section).sort(), ['actions', 'documents']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+});
+
+test('direct-object application email is quarantined despite a questions tail', () => {
+  const source = 'Submit online; for questions, email the help desk at office@example.org.';
+  const sentences = splitSentences(source);
+  const quote = 'for questions, email the help desk at office@example.org';
+  const analysis = {
+    summary: [], deadlines: [], documents: [], contacts: [],
+    actions: [{ text: 'Email the help desk your application and questions about the application.', source: 1, quote }]
+  };
+  const r = verifyAnalysis(analysis, sentences);
+  assert.equal(r.verified.actions.length, 0);
+  assert.equal(r.unverified.length, 1);
+  assert.equal(r.unverified[0].section, 'actions');
+  assert.equal(r.unverified[0].reason, 'token-not-in-source');
+  assert.deepEqual(r.unverified[0].token, { kind: 'email-context', value: 'email' });
+  assert.equal(verifyClaim({ text: 'Email the help desk with questions about the application.', source: 1, quote }, sentences).ok, true);
+});
+
+test('hour-only ISO timezone offsets stay atomic', () => {
+  const source = 'The first session is 2026-03-04T09:00+05 and the second session is 2026-03-05T10:00+04.';
+  assert.deepEqual([...extractFullDateKeys(source)].sort(), ['2026-03-04T09:00+05:00', '2026-03-05T10:00+04:00']);
+  assert.equal(findUnsupportedToken('The session is 2026-03-04T09:00+05.', source), null);
+  assert.deepEqual(findUnsupportedToken('The session is 2026-03-04T09:00+04.', source), { kind: 'date', value: '2026-03-04T09:00+04:00' });
+
+  const sentences = splitSentences(source);
+  const analysis = {
+    summary: [], actions: [], documents: [], contacts: [],
+    deadlines: [{ text: 'The session is 2026-03-04T09:00+04.', source: 1, quote: 'The first session is 2026-03-04T09:00+05' }]
+  };
+  const r = verifyAnalysis(analysis, sentences);
+  assert.equal(r.verified.deadlines.length, 0);
+  assert.equal(r.unverified.length, 1);
+  assert.equal(r.unverified[0].section, 'deadlines');
+  assert.equal(r.unverified[0].reason, 'token-not-in-source');
+  assert.deepEqual(r.unverified[0].token, { kind: 'date', value: '2026-03-04T09:00+04:00' });
 });
