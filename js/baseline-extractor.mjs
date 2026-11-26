@@ -6,7 +6,7 @@
 // text: in Spanish it writes Spanish labels around the original-language quotes and says so.
 // Its output uses the same schema as a model and goes through the same grounding verifier.
 
-import { splitSentences, MONTHS_EN, MONTHS_ES, WEEKDAYS_EN, instructionPolarity } from './grounding.mjs';
+import { splitSentences, splitClauses, MONTHS_EN, MONTHS_ES, WEEKDAYS_EN, instructionPolarity, negativePolarityMention } from './grounding.mjs';
 
 const WEEKDAYS_ES_DISPLAY = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 const MONTH_ALT = '(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)';
@@ -18,24 +18,57 @@ const DEADLINE_CUE = /\b(due|before|no later than|deadline|prior to|last day|clo
 const DEADLINE_BY_RE = /\b(?:by|until)\b/i;
 const DEADLINE_ACTION_RE = /\b(submit|return|due|deadline|register|registration|apply|application|sign up|enroll\w*|form|permission|accept\w*)\b/i;
 const EXPLICIT_SUBMISSION_DEADLINE_RE = /\b(?:submit|return|register|apply|sign up|enroll\w*)\b[^.]{0,50}\b(?:by|before|no later than|prior to)\b|\b(?:by|before|no later than|prior to)\b[^.]{0,50}\b(?:submit|return|register|apply|sign up|enroll\w*)\b|\b(?:is|are)\s+due\b|\bdue\s+(?:by|on|before)\b|\bdeadline\b/i;
+const SUBMISSION_CLOSING_DEADLINE_RE = /\b(?:registration|applications?|enrollment|sign[- ]ups?|submissions?|forms?)\b[^.]{0,40}\b(?:closes?|ends?|expires?)\b/i;
 const OFFICE_CONTEXT_RE = /\b(?:office|help desk|front desk|services)\b/i;
 const OFFICE_TIME_CUE_RE = /\b(?:open|opens|opened|closes?|closing|hours|available)\b/i;
 const EVENT_CONTEXT_RE = /\b(?:workshop|session|event|clinic|meeting|class|program|fair|conference|open house)\b/i;
 const EVENT_END_CUE_RE = /\b(?:runs?|lasts?|ends?|ending|finishes?|closes?|until)\b/i;
-const CLOCK_RANGE_RE = /\b\d{1,2}(?::\d{2})?\s*(?:a\.m\.|p\.m\.|am|pm)\s*(?:to|until|through|-)\s*\d{1,2}(?::\d{2})?\s*(?:a\.m\.|p\.m\.|am|pm)\b/i;
 
 // A date is a deadline only when a submission-oriented cue supports it. Office or help-desk
 // opening and closing hours, and event or workshop end times, remain dates rather than deadlines.
 export function isDeadlineSentence(sentence) {
   const s = String(sentence || '');
   if (!findDates(s).length) return false;
-  if (EXPLICIT_SUBMISSION_DEADLINE_RE.test(s)) return true;
-  const hasClockTime = TIME_RE.test(s) || CLOCK_RANGE_RE.test(s);
-  const officeTime = OFFICE_CONTEXT_RE.test(s) && OFFICE_TIME_CUE_RE.test(s) && (hasClockTime || /\bhours?\b/i.test(s));
-  const eventEndTime = EVENT_CONTEXT_RE.test(s) && EVENT_END_CUE_RE.test(s) && hasClockTime;
+  if (EXPLICIT_SUBMISSION_DEADLINE_RE.test(s) || SUBMISSION_CLOSING_DEADLINE_RE.test(s)) return true;
+  const officeTime = OFFICE_CONTEXT_RE.test(s) && OFFICE_TIME_CUE_RE.test(s);
+  const eventEndTime = EVENT_CONTEXT_RE.test(s) && EVENT_END_CUE_RE.test(s);
   if (officeTime || eventEndTime) return false;
   if (DEADLINE_CUE.test(s)) return true;
   return DEADLINE_BY_RE.test(s) && DEADLINE_ACTION_RE.test(s);
+}
+
+function dateKeyText(value) {
+  return String(value || '').toLowerCase().replace(/[.,]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+// Classify one date in a sentence against its own clause. This keeps a nearby office closing or
+// event end date from inheriting the deadline cue that belongs to a different date in the sentence.
+export function isDeadlineForDate(sentence, dateLike) {
+  const s = String(sentence || '');
+  const dates = findDates(s);
+  if (!dates.length) return false;
+  let target = null;
+  if (dateLike && typeof dateLike === 'object' && Number.isInteger(dateLike.index)) {
+    target = dates.find((d) => d.index === dateLike.index) || null;
+  } else if (typeof dateLike === 'string' && dateLike.trim()) {
+    const wantedDates = findDates(dateLike);
+    let matches = [];
+    if (wantedDates.length) {
+      const wantedKeys = new Set(wantedDates.map((d) => `${d.month}-${d.day}`));
+      matches = dates.filter((d) => wantedKeys.has(`${d.month}-${d.day}`));
+    } else {
+      const wanted = dateKeyText(dateLike);
+      matches = dates.filter((d) => {
+        const raw = dateKeyText(d.raw);
+        return raw === wanted || raw.endsWith(wanted);
+      });
+    }
+    if (matches.length === 1) target = matches[0];
+  }
+  if (!target && dates.length === 1) target = dates[0];
+  if (!target) return isDeadlineSentence(s);
+  const clause = splitClauses(s).find((c) => target.index >= c.start && target.index < c.end);
+  return clause ? isDeadlineSentence(clause.text) : isDeadlineSentence(s);
 }
 
 const ACTION_VERBS = [
@@ -219,13 +252,13 @@ function rank(entry) {
 export function extractBaseline(text, lang = 'en', sentences = splitSentences(text)) {
   const es = lang === 'es';
   const entries = sentences.map((s) => {
-    const dates = findDates(s.text);
+    const dates = findDates(s.text).map((d) => ({ ...d, deadline: isDeadlineForDate(s.text, d) }));
     return {
       s,
       dates,
-      deadline: dates.length > 0 && isDeadlineSentence(s.text),
+      deadline: dates.some((d) => d.deadline),
       action: detectAction(s.text),
-      docs: findDocuments(s.text),
+      docs: findDocuments(s.text).filter((d) => !negativePolarityMention(d, s.text)),
       contact: findContacts(s.text)
     };
   });
@@ -240,17 +273,16 @@ export function extractBaseline(text, lang = 'en', sentences = splitSentences(te
     negative: e.action.verb === 'avoid' || instructionPolarity(e.s.text).negative
   }));
 
-  const deadlines = entries.filter((e) => e.dates.length).map((e) => {
-    const d = e.dates[0];
+  const deadlines = entries.filter((e) => e.dates.length).flatMap((e) => e.dates.map((d) => {
     const when = formatDate(d, lang) + (d.time ? (es ? `, ${d.time}` : `, ${d.time}`) : '');
     return {
       text: es ? `${when}: ${q(e)}` : `${when}: ${simplifySentence(e.s.text)}`,
       date: d.raw,
-      kind: e.deadline ? 'deadline' : 'date',
+      kind: d.deadline ? 'deadline' : 'date',
       source: e.s.n,
       quote: quoteOf(e)
     };
-  });
+  }));
 
   const documents = entries.filter((e) => e.docs.length).map((e) => ({
     text: es ? `Documentos (texto original): ${e.docs.map((d) => `«${d}»`).join(', ')}` : e.docs.map((d) => d.charAt(0).toUpperCase() + d.slice(1)).join(', '),
@@ -274,9 +306,10 @@ export function extractBaseline(text, lang = 'en', sentences = splitSentences(te
     topic.re.lastIndex = 0;
     if (topicSentence) summary.push({ text: es ? `Este aviso habla de ${topic.es}.` : `This notice talks about ${topic.en}.`, sources: [topicSentence.n] });
   }
-  const firstDeadline = entries.find((e) => e.deadline) || null;
-  if (es && firstDeadline) {
-    summary.push({ text: `Fecha clave: ${formatDate(firstDeadline.dates[0], 'es')}.`, sources: [firstDeadline.s.n] });
+  const firstDeadlineEntry = entries.find((e) => e.deadline) || null;
+  const firstDeadlineDate = firstDeadlineEntry ? firstDeadlineEntry.dates.find((d) => d.deadline) : null;
+  if (es && firstDeadlineEntry && firstDeadlineDate) {
+    summary.push({ text: `Fecha clave: ${formatDate(firstDeadlineDate, 'es')}.`, sources: [firstDeadlineEntry.s.n] });
   }
   const ranked = entries.filter((e) => rank(e) > 0).sort((a, b) => rank(b) - rank(a) || a.s.n - b.s.n).slice(0, 3).sort((a, b) => a.s.n - b.s.n);
   for (const e of ranked) {

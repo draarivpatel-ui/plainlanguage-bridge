@@ -104,6 +104,56 @@ export function splitSentences(text) {
   return out;
 }
 
+const CLAUSE_SPLIT_RE = /;|,\s+(?:but|however|while|although|except|pero|sin\s+embargo)(?:\s*,)?\s+|\s+and\s+/gi;
+const CLAUSE_ANY_BOUNDARY_RE = /;|,\s+(?:but|however|while|although|except|pero|sin\s+embargo)(?:\s*,)?\s+|\s+and\s+/i;
+const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would|due|required|prohibited|closes?|opens?|ends?|starts?|begins?)\b/i;
+
+function looksLikeClause(fragment) {
+  const cleaned = String(fragment || '').replace(/\bopen flames\b/ig, ' ');
+  const words = wordsOf(cleaned);
+  return CLAUSE_FINITE_RE.test(cleaned) || words.some((w) => ACTION_WORDS.has(w) || NEGATIVE_STATE.has(w) || POSITIVE_STATE.has(w));
+}
+
+function isAndClauseBoundary(text, segmentStart, matchStart, matchEnd) {
+  const left = text.slice(segmentStart, matchStart);
+  const rest = text.slice(matchEnd);
+  const next = CLAUSE_ANY_BOUNDARY_RE.exec(rest);
+  const right = next ? rest.slice(0, next.index) : rest;
+  return looksLikeClause(left) && looksLikeClause(right);
+}
+
+// Split one sentence into local instruction clauses, keeping offsets into the original text. The
+// boundary list is deliberately small: these are the places where a prohibition or contact purpose
+// may not borrow meaning from the neighbouring clause. A bare "and" is a boundary only when both
+// sides are clause-like, so coordinated objects such as "a research plan and a signed checklist"
+// remain governed by the same verb.
+export function splitClauses(text) {
+  if (typeof text !== 'string' || !text) return [];
+  const out = [];
+  const pushRange = (start, end) => {
+    let s = start;
+    let e = end;
+    while (s < e && /\s/.test(text[s])) s += 1;
+    while (e > s && /\s/.test(text[e - 1])) e -= 1;
+    if (e > s) out.push({ text: text.slice(s, e), start: s, end: e });
+  };
+  let start = 0;
+  CLAUSE_SPLIT_RE.lastIndex = 0;
+  let m;
+  while ((m = CLAUSE_SPLIT_RE.exec(text)) !== null) {
+    if (/^\s+and\s+$/i.test(m[0]) && !isAndClauseBoundary(text, start, m.index, m.index + m[0].length)) continue;
+    pushRange(start, m.index);
+    start = m.index + m[0].length;
+  }
+  pushRange(start, text.length);
+  return out;
+}
+
+function clauseAt(text, index) {
+  const clauses = splitClauses(text);
+  return clauses.find((c) => index >= c.start && index < c.end) || clauses[0] || { text: String(text || ''), start: 0, end: String(text || '').length };
+}
+
 // ---------- critical tokens ----------
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
@@ -207,16 +257,40 @@ const EMAIL_STRONG_SUBMISSION_RE = /\b(?:submit|turn\s+in|return|deliver|apply|r
 const EMAIL_SEND_RE = /\b(?:send|email|mail)\b/;
 const EMAIL_SUBMISSION_OBJECT_RE = /\b(?:applications?|registrations?|forms?|documents?|paperwork|permission|solicitud|solicitudes|formularios?|documentos?|registros?)\b/;
 
-function emailContext(text, email) {
-  const low = stripAccents(String(text).toLowerCase());
-  const at = low.indexOf(String(email).toLowerCase());
-  const before = at >= 0 ? low.slice(Math.max(0, at - 160), at) : low;
-  const strong = EMAIL_STRONG_SUBMISSION_RE.test(before);
-  const sendWithObject = EMAIL_SEND_RE.test(before) && EMAIL_SUBMISSION_OBJECT_RE.test(before);
+function emailContextAt(text, at) {
+  const piece = clauseAt(String(text || ''), at).text;
+  const low = stripAccents(piece.toLowerCase());
+  const strong = EMAIL_STRONG_SUBMISSION_RE.test(low);
+  const sendWithObject = EMAIL_SEND_RE.test(low) && EMAIL_SUBMISSION_OBJECT_RE.test(low);
   return {
     submission: strong || sendWithObject,
     inquiry: EMAIL_INQUIRY_RE.test(low)
   };
+}
+
+function emailContext(text, email) {
+  const at = String(text || '').toLowerCase().indexOf(String(email).toLowerCase());
+  return emailContextAt(text, at >= 0 ? at : 0);
+}
+
+function emailSubmissionUse(use) {
+  return use.submission && !use.inquiry;
+}
+
+const EMAIL_WORD_RE = /\b(?:e-?mail)\b/gi;
+
+function emailMentionContexts(text) {
+  const raw = String(text || '');
+  const out = [];
+  for (const email of extractCriticalTokens(raw).emails) out.push(emailContext(raw, email));
+  EMAIL_WORD_RE.lastIndex = 0;
+  let m;
+  while ((m = EMAIL_WORD_RE.exec(raw)) !== null) out.push(emailContextAt(raw, m.index));
+  return out;
+}
+
+function usesEmailForSubmission(text) {
+  return emailMentionContexts(text).some(emailSubmissionUse);
 }
 
 // Month and day pairs, so "August 12" cannot borrow its 12 out of "grades 6 through 12" and the
@@ -253,7 +327,8 @@ export function extractDatePairs(text) {
 const FULL_PAIR_EN = new RegExp(String.raw`\b${MONTH_WORD}\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s+(\d{4})\b`, 'g');
 const FULL_PAIR_ES = new RegExp(String.raw`\b(\d{1,2})\s+de\s+${MONTH_WORD}\s+de\s+(\d{4})\b`, 'g');
 const FULL_PAIR_NUM = /\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/g;
-const FULL_PAIR_ISO = /\b(\d{4})-(\d{2})-(\d{2})\b/g;
+const FULL_PAIR_ISO = /\b(\d{4})-(\d{2})-(\d{2})\b(?![tT:\w-])/g;
+const FULL_ISO_DATETIME = /\b(\d{4})-(\d{2})-(\d{2})[tT](\d{2}):(\d{2})(?::(\d{2}))?\b(?![:\w+-]|\.(?=\d))/g;
 
 function fullYear(y) {
   const n = Number(y);
@@ -272,6 +347,12 @@ export function extractFullDateKeys(text) {
   for (const m of low.matchAll(FULL_PAIR_ES)) add(monthOfWord(m[2]), Number(m[1]), m[3]);
   for (const m of low.matchAll(FULL_PAIR_NUM)) add(Number(m[1]) - 1, Number(m[2]), m[3]);
   for (const m of low.matchAll(FULL_PAIR_ISO)) add(Number(m[2]) - 1, Number(m[3]), m[1]);
+  for (const m of low.matchAll(FULL_ISO_DATETIME)) {
+    const [, year, month, day, hour, minute, second] = m;
+    const valid = Number(month) >= 1 && Number(month) <= 12 && Number(day) >= 1 && Number(day) <= 31
+      && Number(hour) <= 23 && Number(minute) <= 59 && (second === undefined || Number(second) <= 59);
+    if (valid) out.add(`${year}-${month}-${day}T${hour}:${minute}${second === undefined ? '' : `:${second}`}`);
+  }
   return out;
 }
 
@@ -284,8 +365,9 @@ export function findUnsupportedToken(claimText, citedText) {
     if (!src.emails.has(e)) return { kind: 'email', value: e };
     const claimUse = emailContext(claimText, e);
     const sourceUse = emailContext(citedText, e);
-    if (claimUse.submission && !sourceUse.submission) return { kind: 'email-context', value: e };
+    if (emailSubmissionUse(claimUse) && !emailSubmissionUse(sourceUse)) return { kind: 'email-context', value: e };
   }
+  if (usesEmailForSubmission(claimText) && !usesEmailForSubmission(citedText)) return { kind: 'email-context', value: 'email' };
   for (const u of claim.urls) if (!src.urls.has(u)) return { kind: 'url', value: u };
   const srcFullDates = src.fullDates;
   for (const key of extractFullDateKeys(claimText)) {
@@ -352,11 +434,70 @@ export function instructionPolarity(text) {
   return out;
 }
 
+const POLARITY_MATCH_STOP = new Set([
+  ...ACTION_WORDS, ...NEGATIVE_STATE, ...POSITIVE_STATE,
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'but', 'by', 'can', 'cannot', "can't", 'could', 'did', 'do', 'does', "don't", 'dont',
+  'for', 'from', 'had', 'has', 'have', 'here', 'if', 'in', 'into', 'is', 'it', 'its', 'may', 'must', 'never', 'no', 'not', 'of', 'on', 'or',
+  'please', 'shall', 'should', 'than', 'that', 'the', 'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'through', 'to', 'until',
+  'was', 'we', 'were', 'will', 'with', 'would', 'you', 'your', 'yours', 'student', 'students', 'family', 'families', 'parent', 'parents', 'guardian',
+  'guardians', 'child', 'children', 'people', 'person', 'staff', 'online', 'today', 'need', 'needs',
+  'al', 'con', 'de', 'del', 'el', 'en', 'es', 'esta', 'estan', 'este', 'hacer', 'hasta', 'la', 'las', 'los', 'mi', 'no', 'o', 'para', 'pero',
+  'por', 'que', 'se', 'sin', 'son', 'su', 'sus', 'tu', 'tus', 'un', 'una', 'usted', 'ustedes', 'y'
+]);
+const POLARITY_GENERIC_OBJECT_WORDS = new Set(['application', 'card', 'copy', 'document', 'form', 'id', 'identification', 'paper', 'paperwork', 'record', 'slip',
+  'documento', 'formulario', 'solicitud', 'tarjeta']);
+
+function polarityWordKey(w) {
+  if (w.length > 4 && w.endsWith('ies')) return `${w.slice(0, -3)}y`;
+  if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss')) return w.slice(0, -1);
+  return w;
+}
+
+function polarityContentWords(text) {
+  return new Set(wordsOf(text).map(polarityWordKey).filter((w) => w.length > 2 && !POLARITY_MATCH_STOP.has(w)));
+}
+
+function polarityRelated(claimText, clauseText) {
+  const claimWords = polarityContentWords(claimText);
+  const clauseWords = polarityContentWords(clauseText);
+  const overlap = [...claimWords].filter((w) => clauseWords.has(w));
+  if (!overlap.length) return false;
+  if (overlap.some((w) => !POLARITY_GENERIC_OBJECT_WORDS.has(w))) return true;
+  if (overlap.length > 1) return true;
+  return claimWords.size === 1 && clauseWords.size === 1;
+}
+
+function scopedClauses(text) {
+  let inherited = null;
+  return splitClauses(text).map((c) => {
+    const raw = instructionPolarity(c.text);
+    const own = raw.negative && !raw.positive ? 'negative' : raw.positive && !raw.negative ? 'positive' : null;
+    const polarity = own || inherited;
+    if (own) inherited = own;
+    else if (raw.positive && raw.negative) inherited = null;
+    return { ...c, raw, polarity };
+  });
+}
+
+// True when the words being claimed belong to a clause that prohibits or excuses them. Neutral
+// continuation clauses inherit the preceding polarity, so "do not bring the form and the card"
+// keeps both objects in the prohibition.
+export function negativePolarityMention(mentionText, citedText) {
+  return scopedClauses(citedText).some((c) => c.polarity === 'negative' && polarityRelated(mentionText, c.text));
+}
+
 export function polarityConflict(claimText, citedText) {
   const claim = instructionPolarity(claimText);
-  const source = instructionPolarity(citedText);
-  return (source.negative && !source.positive && claim.positive && !claim.negative)
-    || (source.positive && !source.negative && claim.negative && !claim.positive);
+  const claimPositive = claim.positive && !claim.negative;
+  const claimNegative = claim.negative && !claim.positive;
+  if (!claimPositive && !claimNegative) return false;
+  const clauses = scopedClauses(citedText);
+  const related = clauses.filter((c) => polarityRelated(claimText, c.text));
+  if (!related.length) {
+    const source = instructionPolarity(citedText);
+    return (source.negative && !source.positive && claimPositive) || (source.positive && !source.negative && claimNegative);
+  }
+  return related.some((c) => (claimPositive && c.polarity === 'negative') || (claimNegative && c.polarity === 'positive'));
 }
 
 // ---------- claim verification ----------
@@ -446,8 +587,10 @@ export function verifyAnalysis(analysis, sentences) {
     const list = Array.isArray(a[section]) ? a[section] : [];
     for (const item of list) {
       const r = verifyClaim(item, sentences);
-      if (r.ok) verified[section].push({ ...item, text: item.text.trim(), source: r.source, corrected: r.corrected });
-      else unverified.push({ section, text: typeof item?.text === 'string' ? item.text : '', reason: r.reason, token: r.token });
+      const cited = r.ok ? sentences.find((s) => s.n === r.source) : null;
+      const prohibitedDocument = section === 'documents' && cited && negativePolarityMention(item.text, cited.text);
+      if (r.ok && !prohibitedDocument) verified[section].push({ ...item, text: item.text.trim(), source: r.source, corrected: r.corrected });
+      else unverified.push({ section, text: typeof item?.text === 'string' ? item.text : '', reason: prohibitedDocument ? 'polarity-conflict' : r.reason, token: r.token });
     }
   }
   return { verified, unverified };

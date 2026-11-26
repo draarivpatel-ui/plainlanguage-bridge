@@ -157,12 +157,18 @@ function fakeGroundingProbeScript() {
     summary: [],
     actions: [
       { text: 'Bring your passport.', source: 1, quote: 'No passport is required' },
+      { text: 'Bring your student card.', source: 1, quote: 'bring your student card' },
       { text: 'Sign the consent form.', source: 2, quote: "You don't need to sign the consent form" },
       { text: 'Visit example.school/forma.', source: 4, quote: 'Register at example.school/FormA' },
-      { text: 'Submit the application to office@example.org.', source: 5, quote: 'For questions contact the help desk' }
+      { text: 'Submit the application to office@example.org.', source: 5, quote: 'for questions, email the help desk' },
+      { text: 'Submit the application by email.', source: 5, quote: 'for questions, email the help desk' },
+      { text: 'Bring your medical card.', source: 6, quote: 'Do not bring the signed consent form and medical card' }
     ],
-    deadlines: [{ text: 'The session is on 2026-03-05.', date: '2026-03-05', source: 3, quote: 'The first session is 2026-03-04' }],
-    documents: [],
+    deadlines: [
+      { text: 'The session is at 2026-03-05T09:00.', date: '2026-03-05T09:00', source: 3, quote: 'The first session is 2026-03-04T09:00' },
+      { text: 'The first session is at 2026-03-04T09:00.', date: '2026-03-04T09:00', source: 3, quote: 'The first session is 2026-03-04T09:00' }
+    ],
+    documents: [{ text: 'Signed consent form', source: 6, quote: 'Do not bring the signed consent form' }],
     contacts: [],
     notes: []
   };
@@ -487,6 +493,9 @@ async function main() {
     const cautionDom = await cdp.eval(`(() => ({
       labels: [...document.querySelectorAll('.check-item label')].map((e) => e.textContent),
       cautions: [...document.querySelectorAll('.caution-item')].map((e) => e.textContent),
+      sections: [...document.querySelectorAll('#results-body .out-section')].map((e) => ({ heading: e.querySelector('h4')?.textContent || '', text: e.textContent })),
+      printBlocks: [...document.querySelectorAll('#print-sheet .p-block')].map((e) => ({ heading: e.querySelector('h3')?.textContent || '', text: e.textContent })),
+      printChecks: [...document.querySelectorAll('#print-sheet .p-check')].map((e) => e.textContent),
       printText: document.getElementById('print-sheet').innerText,
       printCheckCount: document.querySelectorAll('#print-sheet .p-check').length,
       deadlineKindCount: document.querySelectorAll('#results-body .kind-deadline').length,
@@ -494,7 +503,19 @@ async function main() {
     }))()`);
     check('prohibited instructions are caution rows, not screen checkboxes', !cautionDom.labels.some((x) => /do not bring|signed consent form/i.test(x)) && cautionDom.cautions.some((x) => /do not bring|not allowed/i.test(x)), JSON.stringify(cautionDom.labels));
     check('prohibited instructions are caution rows, not print checkboxes', !/Do not \/ avoid[\s\S]*□[\s\S]*Do not bring/i.test(cautionDom.printText) && cautionDom.printText.includes('Do not / avoid'), `printChecks=${cautionDom.printCheckCount}`);
+    const screenDocuments = cautionDom.sections.find((x) => x.heading === STRINGS.en['documents.heading']);
+    const printDocuments = cautionDom.printBlocks.find((x) => x.heading === STRINGS.en['documents.heading']);
+    check('prohibited document has zero screen Documents checkbox rows', !screenDocuments || !/signed consent form/i.test(screenDocuments.text), screenDocuments ? screenDocuments.text : 'no documents section');
+    check('prohibited document has zero print Documents checkbox rows', (!printDocuments || !/signed consent form/i.test(printDocuments.text)) && !cautionDom.printChecks.some((x) => /signed consent form/i.test(x)), printDocuments ? printDocuments.text : 'no documents block');
     check('office closing and workshop end times are not submission deadlines', cautionDom.deadlineKindCount === 0 && cautionDom.dateKindCount >= 2, JSON.stringify({ deadlines: cautionDom.deadlineKindCount, dates: cautionDom.dateKindCount }));
+
+    await click('#clear-input');
+    await typeInto('#notice-input', 'The office closes August 8 and registration forms are due August 11.');
+    await analyze();
+    const multiDateDom = await cdp.eval(`[...document.querySelectorAll('#results-body .out-section')].filter((e) => e.querySelector('h4')?.textContent === ${JSON.stringify(STRINGS.en['deadlines.heading'])}).flatMap((e) => [...e.querySelectorAll('li')].map((li) => ({ kind: li.querySelector('.kind')?.className || '', text: li.querySelector('.out-text')?.textContent || li.textContent })))`);
+    const aug8Row = multiDateDom.find((x) => x.text.startsWith('August 8:'));
+    const aug11Row = multiDateDom.find((x) => x.text.startsWith('August 11:'));
+    check('multi-date sentence labels only the registration date as the deadline', aug8Row?.kind.includes('kind-date') && aug11Row?.kind.includes('kind-deadline'), JSON.stringify(multiDateDom));
 
     // Flood sample: missing deadline and contact.
     await pickSample('flood-prep');
@@ -680,11 +701,12 @@ async function main() {
     const { identifier: groundingProbeId } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: fakeGroundingProbeScript() });
     await load();
     await click('#mode-browser');
-    await typeInto('#notice-input', `No passport is required for the workshop.
+    await typeInto('#notice-input', `No passport is required, but bring your student card.
 You don't need to sign the consent form.
-The first session is 2026-03-04 and the second session is 2026-04-05.
+The first session is 2026-03-04T09:00 and the second session is 2026-04-05T10:00.
 Register at example.school/FormA.
-For questions contact the help desk at office@example.org.
+Submit online; for questions, email the help desk at office@example.org.
+Do not bring the signed consent form and medical card.
 Bring your student card.`);
     await analyze();
     const groundingProbe = await cdp.eval(`(() => ({
@@ -692,9 +714,10 @@ Bring your student card.`);
       quarantine: document.getElementById('unverified-panel')?.textContent || '',
       verifiedText: [...document.querySelectorAll('#results-body .out-block:not(.block-missing)')].map((e) => e.textContent).join(' ')
     }))()`);
-    check('[mocked model] exemption contradictions are quarantined on the live page', groundingProbe.unverified >= 5 && /Bring your passport/.test(groundingProbe.quarantine) && /Sign the consent form/.test(groundingProbe.quarantine) && !/Bring your passport|Sign the consent form/.test(groundingProbe.verifiedText), `${groundingProbe.unverified} quarantined`);
-    check('[mocked model] fabricated ISO date and wrong-case URL path are quarantined', /2026-03-05/.test(groundingProbe.quarantine) && /example\.school\/forma/.test(groundingProbe.quarantine) && !/2026-03-05|example\.school\/forma/.test(groundingProbe.verifiedText));
-    check('[mocked model] questions-only email cannot become a submission inbox', /Submit the application to office@example\.org/.test(groundingProbe.quarantine) && !/Submit the application to office@example\.org/.test(groundingProbe.verifiedText));
+    check('[mocked model] clause-scoped exemptions quarantine conflicts while the local control remains verified', groundingProbe.unverified === 8 && /Bring your passport/.test(groundingProbe.quarantine) && /Sign the consent form/.test(groundingProbe.quarantine) && /Bring your student card/.test(groundingProbe.verifiedText) && !/Bring your passport|Sign the consent form/.test(groundingProbe.verifiedText), `${groundingProbe.unverified} quarantined`);
+    check('[mocked model] atomic ISO datetime and wrong-case URL path are quarantined', /2026-03-05T09:00/.test(groundingProbe.quarantine) && /2026-03-04T09:00/.test(groundingProbe.verifiedText) && /example\.school\/forma/.test(groundingProbe.quarantine) && !/2026-03-05T09:00|example\.school\/forma/.test(groundingProbe.verifiedText));
+    check('[mocked model] questions-only email cannot become a submission inbox', /Submit the application to office@example\.org/.test(groundingProbe.quarantine) && /Submit the application by email/.test(groundingProbe.quarantine) && !/Submit the application to office@example\.org|Submit the application by email/.test(groundingProbe.verifiedText));
+    check('[mocked model] inherited negation and prohibited documents stay out of verified results', /Bring your medical card/.test(groundingProbe.quarantine) && /Signed consent form/.test(groundingProbe.quarantine) && !/Bring your medical card|Signed consent form/.test(groundingProbe.verifiedText));
     await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: groundingProbeId });
 
     // ---------- mobile ----------

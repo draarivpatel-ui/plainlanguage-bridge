@@ -9,7 +9,7 @@
 // A failed or malformed model run returns an error and nothing else: no silent fallback to the baseline.
 
 import { splitSentences, verifyAnalysis, SECTIONS } from './grounding.mjs';
-import { extractBaseline, detectMissingInfo, isDeadlineSentence } from './baseline-extractor.mjs';
+import { extractBaseline, detectMissingInfo, isDeadlineForDate } from './baseline-extractor.mjs';
 import { scanPII } from './pii-guard.mjs';
 import { readingGrade } from './readability.mjs';
 
@@ -390,7 +390,7 @@ export async function analyzeNotice(text, opts = {}) {
   for (const d of verified.deadlines) {
     if (d.kind !== 'deadline' && d.kind !== 'date') {
       const src = sentences.find((s) => s.n === d.source);
-      d.kind = src && isDeadlineSentence(src.text) ? 'deadline' : 'date';
+      d.kind = src && isDeadlineForDate(src.text, d.date || d.text) ? 'deadline' : 'date';
     }
   }
   const missing = detectMissingInfo(text, sentences);

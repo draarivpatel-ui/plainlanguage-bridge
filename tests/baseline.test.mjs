@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   extractBaseline, findDates, formatDate, simplifySentence, detectAction, findDocuments, findContacts,
-  detectTopic, detectMissingInfo, MISSING_KEYS
+  detectTopic, detectMissingInfo, MISSING_KEYS, isDeadlineForDate
 } from '../js/baseline-extractor.mjs';
 import { splitSentences, verifyAnalysis, extractCriticalTokens } from '../js/grounding.mjs';
 import { smartClip } from '../js/text-clip.mjs';
@@ -253,6 +253,30 @@ test('prohibited items are extracted as negative caution actions', () => {
   assert.equal(Boolean(caution), true);
   assert.equal(caution.negative, true);
   assert.equal(caution.verb, 'avoid');
+});
+
+test('each date in a multi-date sentence is scored against its own local clause', () => {
+  const text = 'The office closes August 8 and registration forms are due August 11.';
+  assert.equal(isDeadlineForDate(text, 'August 8'), false);
+  assert.equal(isDeadlineForDate(text, 'August 11'), true);
+  const a = extractBaseline(text, 'en');
+  const aug8 = a.deadlines.find((d) => /August 8/.test(d.date));
+  const aug11 = a.deadlines.find((d) => /August 11/.test(d.date));
+  assert.equal(aug8.kind, 'date');
+  assert.equal(aug11.kind, 'deadline');
+});
+
+test('coordinated objects remain under one submission verb for deadline classification', () => {
+  const a = extractBaseline('Students must submit a research plan and a signed student checklist to their science teacher by Monday, November 30.', 'en');
+  assert.equal(a.deadlines.length, 1);
+  assert.equal(a.deadlines[0].kind, 'deadline');
+});
+
+test('a prohibited document never enters the baseline documents list', () => {
+  const a = extractBaseline('Do not bring the signed consent form. Bring your student card.', 'en');
+  assert.equal(a.documents.some((d) => /signed consent form/i.test(d.text)), false);
+  assert.equal(a.documents.some((d) => /student card/i.test(d.text)), true);
+  assert.equal(a.actions.some((x) => x.negative && /do not bring the signed consent form/i.test(x.text)), true);
 });
 
 test('smartClip keeps a complete clock time atomic instead of cutting it to 1…', () => {

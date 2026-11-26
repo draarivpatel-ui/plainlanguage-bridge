@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  splitSentences, normalizeForMatch, extractCriticalTokens, findUnsupportedToken, extractFullDateKeys, instructionPolarity, polarityConflict,
+  splitSentences, splitClauses, normalizeForMatch, extractCriticalTokens, findUnsupportedToken, extractFullDateKeys, instructionPolarity, polarityConflict,
   verifyClaim, verifySummaryLine, verifyAnalysis, GROUNDING_REASONS, extractDatePairs
 } from '../js/grounding.mjs';
 
@@ -333,4 +333,50 @@ test('question and help emails reject submission instructions in English and Spa
   ];
   for (const source of sources) for (const claim of claims) assert.equal(findUnsupportedToken(claim, source).kind, 'email-context', `${claim} / ${source}`);
   assert.equal(findUnsupportedToken('Submit the application to admissions@example.org.', 'Submit the application to admissions@example.org.'), null);
+});
+
+test('clause-scoped polarity keeps exemptions local and inherited negation shared', () => {
+  const mixed = 'No passport is required, but bring your student card.';
+  assert.deepEqual(splitClauses(mixed).map((c) => c.text), ['No passport is required', 'bring your student card.']);
+  const mixedSentences = splitSentences(mixed);
+  assert.equal(verifyClaim({ text: 'Bring your passport.', source: 1, quote: 'No passport is required' }, mixedSentences).reason, 'polarity-conflict');
+  assert.equal(verifyClaim({ text: 'Bring your student card.', source: 1, quote: 'bring your student card' }, mixedSentences).ok, true);
+
+  const compound = 'Do not bring the signed consent form and medical card.';
+  assert.equal(splitClauses(compound).length, 1);
+  const compoundSentences = splitSentences(compound);
+  assert.equal(verifyClaim({ text: 'Bring your medical card.', source: 1, quote: 'Do not bring the signed consent form and medical card' }, compoundSentences).reason, 'polarity-conflict');
+});
+
+test('email purpose is judged in the email clause rather than an earlier submission clause', () => {
+  const addressed = 'Submit online; for questions, email the help desk at office@example.org.';
+  assert.equal(findUnsupportedToken('Submit the application to office@example.org.', addressed).kind, 'email-context');
+  const bare = 'Submit online; for questions, email the help desk.';
+  assert.equal(findUnsupportedToken('Submit the application by email.', bare).kind, 'email-context');
+  assert.equal(findUnsupportedToken('Submit the application to office@example.org.', 'Submit the application to office@example.org.'), null);
+});
+
+test('a prohibited document is quarantined instead of verified as a document', () => {
+  const sentences = splitSentences('Do not bring the signed consent form. Bring your student card.');
+  const analysis = {
+    summary: [], actions: [], deadlines: [], contacts: [],
+    documents: [{ text: 'Signed consent form', source: 1, quote: 'Do not bring the signed consent form' }]
+  };
+  const r = verifyAnalysis(analysis, sentences);
+  assert.equal(r.verified.documents.length, 0);
+  assert.equal(r.unverified.length, 1);
+  assert.equal(r.unverified[0].section, 'documents');
+  assert.equal(r.unverified[0].reason, 'polarity-conflict');
+});
+
+test('complete ISO datetimes are atomic and cannot recombine parts of two datetimes', () => {
+  const source = 'The first session is 2026-03-04T09:00 and the second session is 2026-04-05T10:00.';
+  assert.deepEqual([...extractFullDateKeys(source)].sort(), ['2026-03-04T09:00', '2026-04-05T10:00']);
+  assert.equal(findUnsupportedToken('The session is 2026-03-04T09:00.', source), null);
+  assert.deepEqual(findUnsupportedToken('The session is 2026-03-05T09:00.', source), { kind: 'date', value: '2026-03-05T09:00' });
+  assert.equal(findUnsupportedToken('The session is 2026-03-04.', source).kind, 'date');
+
+  const withSeconds = 'The session is 2026-03-04T09:00:30.';
+  assert.equal(findUnsupportedToken('The session is 2026-03-04T09:00:30.', withSeconds), null);
+  assert.equal(findUnsupportedToken('The session is 2026-03-04T09:00.', withSeconds).kind, 'date');
 });
