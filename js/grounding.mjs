@@ -111,7 +111,9 @@ const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|ha
 const YET_NEGATION_BEFORE_RE = /(?:\b(?:not|never|no|hardly|scarcely)|n't)\b(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
 const YET_AUXILIARY_BEFORE_RE = /(?:\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would)|n't)(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
 const YET_COMPLETED_PREDICATE_BEFORE_RE = /\b(?:required|needed|necessary|due|mandatory|allowed|submitted|open|ready|available|accepted)\s*$/i;
-const YET_TO_CONTRAST_CLAUSE_RE = /\b(?:must|should|shall|need\s+to|needs\s+to|have\s+to|has\s+to|will\s+need|required|mandatory|prohibited|cannot|can't|do\s+not|don't)\b/i;
+const YET_CONTROL_SUBJECT_RE = /\b(?:you|we|they|it|students?|applicants?|families|family|parents?|guardians?|members?|residents?|visitors?|staff|employees?|patients?|everyone|anyone|people|person)\b/i;
+const YET_INFINITIVE_PREDICATE_BEFORE_RE = /\b(?:required|needed|expected|asked|supposed|allowed|permitted|obligated|ready|able|eligible|scheduled)\s*$/i;
+const YET_TO_CONTRAST_CLAUSE_RE = /\b(?:must|should|shall|need\s+to|needs\s+to|have\s+to|has\s+to|will\s+need|is\s+needed|are\s+needed|is\s+required|are\s+required|required|mandatory|prohibited|cannot|can't|do\s+not|don't)\b/i;
 const YET_ADVERBIAL_PREDICATE_RE = /^\s+(?:required|needed|necessary|due|mandatory|allowed|submitted|open|ready|available|accepted|been|to\b)/i;
 
 function looksLikeClause(fragment) {
@@ -132,9 +134,14 @@ function isAdverbialYet(text, segmentStart, matchStart, matchEnd, token) {
   const before = text.slice(segmentStart, matchStart);
   const after = text.slice(matchEnd);
   const rightSegment = after.split(/[;,]/)[0];
+  const rightWithoutRelative = rightSegment.replace(/\b(?:that|which|who|whom|whose)\b.*$/i, '');
   if (!/\w/.test(after)) return true;
   if (YET_NEGATION_BEFORE_RE.test(before)) return true;
-  if (/^\s+to\b/i.test(rightSegment) && !YET_TO_CONTRAST_CLAUSE_RE.test(rightSegment)) return true;
+  if (/^\s+to\b/i.test(rightSegment)) {
+    return YET_CONTROL_SUBJECT_RE.test(before) &&
+      YET_INFINITIVE_PREDICATE_BEFORE_RE.test(before) &&
+      !YET_TO_CONTRAST_CLAUSE_RE.test(rightWithoutRelative);
+  }
   if (!YET_ADVERBIAL_PREDICATE_RE.test(after)) return false;
   if (YET_COMPLETED_PREDICATE_BEFORE_RE.test(before)) return false;
   return YET_AUXILIARY_BEFORE_RE.test(before);
@@ -594,11 +601,37 @@ const POLARITY_MATCH_STOP = new Set([
 const POLARITY_GENERIC_OBJECT_WORDS = new Set(['application', 'card', 'copy', 'document', 'form', 'id', 'identification', 'paper', 'paperwork', 'record', 'slip',
   'documento', 'formulario', 'solicitud', 'tarjeta']);
 const POLARITY_CONTEXTUAL_MODIFIER_WORDS = new Set(['student', 'students', 'parent', 'parents', 'guardian', 'guardians', 'family', 'families', 'child', 'children', 'staff']);
+const POLARITY_SYNONYM_MAP = new Map([
+  ['additional', 'extra'],
+  ['spare', 'extra'],
+  ['duplicate', 'extra'],
+  ['second', 'extra'],
+  ['backup', 'extra'],
+  ['supplemental', 'extra'],
+  ['supplementary', 'extra'],
+  ['excess', 'extra'],
+  ['adicional', 'extra'],
+  ['adicionale', 'extra'],
+  ['duplicado', 'extra'],
+  ['duplicada', 'extra'],
+  ['repuesto', 'extra'],
+  ['picture', 'photo'],
+  ['photographic', 'photo'],
+  ['foto', 'photo'],
+  ['fotografica', 'photo'],
+  ['identificacion', 'id'],
+  ['identification', 'id'],
+  ['electoral', 'voter'],
+  ['voting', 'voter'],
+  ['escolar', 'student'],
+  ['estudiantil', 'student']
+]);
 
 function polarityWordKey(w) {
-  if (w.length > 4 && w.endsWith('ies')) return `${w.slice(0, -3)}y`;
-  if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss')) return w.slice(0, -1);
-  return w;
+  let stem = w;
+  if (w.length > 4 && w.endsWith('ies')) stem = `${w.slice(0, -3)}y`;
+  else if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss')) stem = w.slice(0, -1);
+  return POLARITY_SYNONYM_MAP.get(stem) || stem;
 }
 
 function polarityContentWords(text) {
