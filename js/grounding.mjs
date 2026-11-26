@@ -113,8 +113,9 @@ const YET_AUXILIARY_BEFORE_RE = /(?:\b(?:is|are|was|were|be|been|being|do|does|d
 const YET_COMPLETED_PREDICATE_BEFORE_RE = /\b(?:required|needed|necessary|due|mandatory|allowed|submitted|open|ready|available|accepted)\s*$/i;
 const YET_INFINITIVE_PREDICATE_BEFORE_RE = /\b(?:required|needed|expected|asked|supposed|allowed|permitted|obligated|ready|able|eligible|scheduled)\s*$/i;
 const YET_COMPLEMENT_ACTIONS = '(?:bring|submit|pay|show|carry|provide|present|send|mail|email|return|complete|sign|attend|register|apply|upload|file|deliver|obtain|get|wear|have|use|turn|fill|schedule|call|visit|pick|drop|leave|keep|attach|enclose|include|make|take|hand|give|post|print|read|check|verify|confirm|update|renew|request|report|declare|disclose|list|enter)';
-const YET_COMPLEMENT_ACTION_RE = new RegExp(String.raw`^\s+to\s+${YET_COMPLEMENT_ACTIONS}\b`, 'i');
-const YET_COMPLEMENT_SEQUENCE_RE = new RegExp(String.raw`\byet\s+to\s+${YET_COMPLEMENT_ACTIONS}\b`, 'gi');
+const YET_COMPLEMENT_ACTION_RE = new RegExp(String.raw`^\s+to\s+(?:[a-z]+ly\s+)?${YET_COMPLEMENT_ACTIONS}\b`, 'i');
+const YET_COMPLEMENT_SEQUENCE_RE = new RegExp(String.raw`\byet\s+to\s+(?:[a-z]+ly\s+)?${YET_COMPLEMENT_ACTIONS}\b`, 'gi');
+const YET_TO_FRONTED_PURPOSE_RE = /^\s+to\s+(?:[a-z]+ly\s+)?[a-z]+(?:\s+(?:online|early|now|today|here|first))?\s+(?:(?:you|we|they|everyone|anyone|applicants?|students?|families|parents?|guardians?|volunteers?|members?|visitors?|staff)\s+(?:must|should|shall|need|needs|have\s+to|has\s+to|will\s+need|are\s+required|is\s+required)|(?:a|an|the)\s+[a-z]+(?:\s+[a-z]+){0,2}\s+(?:is|are)\s+(?:required|needed|mandatory))\b/i;
 const YET_ADVERBIAL_PREDICATE_RE = /^\s+(?:required|needed|necessary|due|mandatory|allowed|submitted|open|ready|available|accepted|been|to\b)/i;
 
 function looksLikeClause(fragment) {
@@ -138,8 +139,10 @@ function isAdverbialYet(text, segmentStart, matchStart, matchEnd, token) {
   if (!/\w/.test(after)) return true;
   if (YET_NEGATION_BEFORE_RE.test(before)) return true;
   if (/^\s+to\b/i.test(rightSegment)) {
-    return YET_INFINITIVE_PREDICATE_BEFORE_RE.test(before) &&
-      YET_COMPLEMENT_ACTION_RE.test(rightSegment);
+    if (YET_INFINITIVE_PREDICATE_BEFORE_RE.test(before) && YET_COMPLEMENT_ACTION_RE.test(rightSegment)) {
+      return !YET_TO_FRONTED_PURPOSE_RE.test(rightSegment);
+    }
+    return false;
   }
   if (!YET_ADVERBIAL_PREDICATE_RE.test(after)) return false;
   if (YET_COMPLETED_PREDICATE_BEFORE_RE.test(before)) return false;
@@ -572,10 +575,11 @@ const INSTRUCTION_NEED_WORDS = new Set(['need', 'needs']);
 
 function instructionPolarityAt(words, index) {
   const w = words[index];
-  if (ACTION_WORDS.has(w) || INSTRUCTION_NEED_WORDS.has(w)) {
-    const needNegatedAfter = INSTRUCTION_NEED_WORDS.has(w) && ['not', 'no', 'never'].includes(words[index + 1]);
-    return negatedBefore(words, index) || needNegatedAfter ? 'negative' : 'positive';
+  if (INSTRUCTION_NEED_WORDS.has(w)) {
+    const needNegatedAfter = ['not', 'no', 'never'].includes(words[index + 1]);
+    return negatedBefore(words, index) || needNegatedAfter ? 'negative' : null;
   }
+  if (ACTION_WORDS.has(w)) return negatedBefore(words, index) ? 'negative' : 'positive';
   if (NEGATIVE_STATE.has(w)) return 'negative';
   if (POSITIVE_STATE.has(w)) return negatedBefore(words, index, true) ? 'negative' : 'positive';
   return null;
@@ -620,9 +624,8 @@ const POLARITY_MATCH_STOP = new Set([
 ]);
 const POLARITY_GENERIC_OBJECT_WORDS = new Set(['application', 'card', 'copy', 'document', 'form', 'id', 'identification', 'paper', 'paperwork', 'record', 'slip',
   'documento', 'formulario', 'solicitud', 'tarjeta']);
-const POLARITY_MODIFIER_WORDS = new Set(['extra', 'photo', 'voter', 'student', 'parent', 'guardian', 'family', 'child', 'staff', 'one', 'two', 'three', 'first',
-  'original', 'signed', 'completed', 'valid', 'current', 'official', 'new', 'old', 'recent', 'blank', 'printed', 'paper', 'digital', 'medical', 'school', 'state',
-  'federal', 'local', 'government']);
+const POLARITY_MODIFIER_WORDS = new Set(['extra', 'one', 'two', 'three', 'first', 'original', 'signed', 'completed', 'valid', 'current', 'official', 'new', 'old',
+  'recent', 'blank', 'printed', 'digital', 'medical', 'federal', 'local']);
 const POLARITY_CONTEXTUAL_MODIFIER_WORDS = new Set(['student', 'students', 'parent', 'parents', 'guardian', 'guardians', 'family', 'families', 'child', 'children', 'staff']);
 const POLARITY_SYNONYM_MAP = new Map([
   ['additional', 'extra'],

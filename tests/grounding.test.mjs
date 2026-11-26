@@ -4,6 +4,7 @@ import {
   splitSentences, splitClauses, normalizeForMatch, extractCriticalTokens, findUnsupportedToken, extractFullDateKeys, instructionPolarity, polarityConflict,
   verifyClaim, verifySummaryLine, verifyAnalysis, GROUNDING_REASONS, extractDatePairs
 } from '../js/grounding.mjs';
+import { extractBaseline } from '../js/baseline-extractor.mjs';
 
 const NOTICE = `Families must return the signed consent form to the nurse by Friday, March 14.
 The clinic opens at 8:00 a.m. on Saturday, March 22 in the gym.
@@ -1038,8 +1039,8 @@ test('yet to verb complements are adverbial across subjects and relative clauses
 });
 
 test('contrast boundaries never inherit polarity', () => {
-  assert.deepEqual(instructionPolarity('you need a birth certificate'), { positive: true, negative: false });
-  assert.deepEqual(instructionPolarity('the nurse needs a birth certificate'), { positive: true, negative: false });
+  assert.deepEqual(instructionPolarity('you need a birth certificate'), { positive: false, negative: false });
+  assert.deepEqual(instructionPolarity('the nurse needs a birth certificate'), { positive: false, negative: false });
   for (const phrase of [
     'no need for a birth certificate',
     'not need a birth certificate',
@@ -1073,4 +1074,104 @@ test('contrast boundaries never inherit polarity', () => {
   );
   assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
   assertPolarityQuarantines(r, ['Bring the form', 'Bring the card', 'Form', 'Card']);
+});
+
+test('split infinitive after not yet stays one exempting clause', () => {
+  const text = 'You are not required yet to personally bring a birth certificate.';
+  assert.deepEqual(splitClauses(text).map((c) => c.text), [text]);
+  const r = analyzeGroundingText(text, ['Bring a birth certificate'], ['Birth certificate']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assertPolarityQuarantines(r, ['Bring a birth certificate', 'Birth certificate']);
+  assert.equal(extractBaseline(text).documents.length, 0);
+});
+
+test('fronted purpose after not yet infinitive splits contrastively', () => {
+  const register = 'A passport is not required yet to register you must bring a birth certificate.';
+  assert.deepEqual(splitClauses(register).map((c) => c.text), ['A passport is not required', 'to register you must bring a birth certificate.']);
+  let r = analyzeGroundingText(
+    register,
+    ['Bring a passport', 'Bring a birth certificate'],
+    ['Passport', 'Birth certificate']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate']);
+  assertPolarityQuarantines(r, ['Bring a passport', 'Passport']);
+  assert.deepEqual(extractBaseline(register).documents.map((x) => x.text), ['Birth certificate']);
+
+  const needed = 'A passport is not required yet to qualify a birth certificate is needed.';
+  assert.deepEqual(splitClauses(needed).map((c) => c.text), ['A passport is not required', 'to qualify a birth certificate is needed.']);
+  r = analyzeGroundingText(
+    needed,
+    ['Bring a passport', 'Bring a birth certificate'],
+    ['Passport', 'Birth certificate']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate']);
+  assertPolarityQuarantines(r, ['Bring a passport', 'Passport']);
+
+  const relative = 'You are not required yet to bring the passport you must keep valid.';
+  assert.deepEqual(splitClauses(relative).map((c) => c.text), [relative]);
+  r = analyzeGroundingText(relative, ['Bring a passport'], ['Passport']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assertPolarityQuarantines(r, ['Bring a passport', 'Passport']);
+
+  const volunteers = 'Volunteers are not required yet to bring a birth certificate.';
+  assert.deepEqual(splitClauses(volunteers).map((c) => c.text), [volunteers]);
+  r = analyzeGroundingText(volunteers, ['Bring a birth certificate'], ['Birth certificate']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assertPolarityQuarantines(r, ['Bring a birth certificate', 'Birth certificate']);
+  assert.equal(extractBaseline(volunteers).documents.length, 0);
+});
+
+test('a noun use of need does not cancel a prohibition', () => {
+  const text = 'Do not submit a birth certificate unless a need arises.';
+  let r = analyzeGroundingText(text, ['Submit a birth certificate'], ['Birth certificate']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assertPolarityQuarantines(r, ['Submit a birth certificate', 'Birth certificate']);
+  assert.equal(extractBaseline(text).documents.length, 0);
+
+  const contrast = 'A passport is not required, yet to qualify you need a birth certificate.';
+  r = analyzeGroundingText(
+    contrast,
+    ['Bring a passport', 'Bring a birth certificate'],
+    ['Passport', 'Birth certificate']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate']);
+  assertPolarityQuarantines(r, ['Bring a passport', 'Passport']);
+});
+
+test('noun capable object words still carry negative polarity', () => {
+  let r = analyzeGroundingText('Do not submit photos.', ['Submit photos'], ['Photos']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assertPolarityQuarantines(r, ['Submit photos', 'Photos']);
+
+  r = analyzeGroundingText(
+    'Do not bring a spare laptop; bring an extra ID card.',
+    ['Bring a spare laptop', 'Bring an extra ID card'],
+    ['Spare laptop', 'Extra ID card']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring an extra ID card', 'Extra ID card']);
+  assertPolarityQuarantines(r, ['Bring a spare laptop', 'Spare laptop']);
+
+  r = analyzeGroundingText(
+    'Do not bring an extra ID card; bring one ID card.',
+    ['Bring one ID card', 'Bring an extra ID card'],
+    ['One ID card', 'Extra ID card', 'Additional ID card', 'Spare ID card']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring one ID card', 'One ID card']);
+  assertPolarityQuarantines(r, ['Bring an extra ID card', 'Extra ID card', 'Additional ID card', 'Spare ID card']);
+
+  r = analyzeGroundingText(
+    'Do not bring a photo ID card, yet bring a voter ID card.',
+    [],
+    ['Photo ID card', 'Picture ID card', 'Voter ID card']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Voter ID card']);
+  assertPolarityQuarantines(r, ['Photo ID card', 'Picture ID card']);
+
+  r = analyzeGroundingText(
+    'Do not bring any ID card; bring a birth certificate.',
+    ['Bring a voter ID card', 'Bring a birth certificate'],
+    ['Voter ID card', 'Birth certificate']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate']);
+  assertPolarityQuarantines(r, ['Bring a voter ID card', 'Voter ID card']);
 });
