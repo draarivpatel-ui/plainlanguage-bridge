@@ -9,7 +9,7 @@
 // A failed or malformed model run returns an error and nothing else: no silent fallback to the baseline.
 
 import { splitSentences, verifyAnalysis, SECTIONS } from './grounding.mjs';
-import { extractBaseline, detectMissingInfo } from './baseline-extractor.mjs';
+import { extractBaseline, detectMissingInfo, isDeadlineSentence } from './baseline-extractor.mjs';
 import { scanPII } from './pii-guard.mjs';
 import { readingGrade } from './readability.mjs';
 
@@ -21,8 +21,12 @@ export const MAX_INPUT_CHARS = 20000;
 export const MAX_ITEMS_PER_SECTION = 25;
 export const MAX_ITEM_CHARS = 700;
 export const MODEL_TIMEOUT_MS = 120000;
+export const MAX_RESPONSE_BYTES = 512 * 1024;
 
 const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
+const CLOUD_TAG_RE = /(?:^|[-_.])cloud(?:[-_.]|$)/i;
+const HOST_IN_MODEL_RE = /(?:^|\/)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|ai|dev|cloud)(?=\/|:|$)/i;
+const DIGEST_IN_MODEL_RE = /(?:@sha256:|^sha256:)[a-f0-9]{4,128}$/i;
 
 export class AnalysisError extends Error {
   constructor(code, detail = '') {
@@ -59,8 +63,45 @@ export function validateOllamaUrl(input) {
   return { ok: true, base: `http://${u.hostname}:${OLLAMA_PORT}` };
 }
 
+export function isCloudModelName(name) {
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  const tag = trimmed.includes(':') ? trimmed.slice(trimmed.lastIndexOf(':') + 1) : '';
+  return CLOUD_TAG_RE.test(tag);
+}
+
+export function hasRemoteModelNameIndicator(name) {
+  if (typeof name !== 'string') return false;
+  const n = name.trim();
+  return isCloudModelName(n) || HOST_IN_MODEL_RE.test(n) || DIGEST_IN_MODEL_RE.test(n) || n.includes('://');
+}
+
+// A model name is accepted only when it is a plain local Ollama name. Loopback transport alone is
+// not proof of local inference: Ollama can proxy names tagged as cloud models, and host or digest
+// forms are not verifiable local names.
 export function validateModelName(name) {
-  return typeof name === 'string' && MODEL_NAME_RE.test(name.trim());
+  return typeof name === 'string' && MODEL_NAME_RE.test(name.trim()) && !hasRemoteModelNameIndicator(name);
+}
+
+function metadataLooksRemote(value, depth = 0) {
+  if (!value || depth > 4) return false;
+  if (Array.isArray(value)) return value.some((v) => metadataLooksRemote(v, depth + 1));
+  if (typeof value !== 'object') return false;
+  for (const [keyRaw, v] of Object.entries(value)) {
+    const key = keyRaw.toLowerCase();
+    if ((key.includes('remote') || key.includes('cloud') || key === 'endpoint' || key === 'base_url' || key === 'api_base') && v) return true;
+    if (key.includes('host') && typeof v === 'string' && v.trim() && !/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(v.trim())) return true;
+    if (typeof v === 'string' && /(?:ollama\.com|ollama\.ai|https?:\/\/(?!(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)))/i.test(v)) return true;
+    if ((typeof v === 'object' || Array.isArray(v)) && metadataLooksRemote(v, depth + 1)) return true;
+  }
+  return false;
+}
+
+export function isRemoteOllamaModel(entry) {
+  if (typeof entry === 'string') return hasRemoteModelNameIndicator(entry);
+  if (!entry || typeof entry !== 'object') return true;
+  const names = [entry.name, entry.model, entry.remote_model, entry.remoteModel].filter((v) => typeof v === 'string');
+  return names.some(hasRemoteModelNameIndicator) || metadataLooksRemote(entry);
 }
 
 // ---------- prompt and schema ----------
@@ -113,11 +154,12 @@ function cleanString(v, max = MAX_ITEM_CHARS) {
 // quarantine them with a visible reason.
 export function parseModelOutput(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return { ok: false, code: 'malformed-output', detail: 'empty response' };
-  let s = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-  const first = s.indexOf('{');
-  const last = s.lastIndexOf('}');
-  if (first === -1 || last <= first) return { ok: false, code: 'malformed-output', detail: 'no JSON object' };
-  s = s.slice(first, last + 1);
+  let s = raw.trim();
+  if (s.startsWith('```')) {
+    const fenced = /^```(?:json)?[ \t]*\r?\n?([\s\S]*?)\r?\n?```$/i.exec(s);
+    if (!fenced) return { ok: false, code: 'malformed-output', detail: 'invalid code fence' };
+    s = fenced[1].trim();
+  }
   let data;
   try { data = JSON.parse(s); } catch { return { ok: false, code: 'malformed-output', detail: 'invalid JSON' }; }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, code: 'malformed-output', detail: 'not an object' };
@@ -155,19 +197,92 @@ async function withTimeout(promiseFactory, ms) {
 }
 
 const FETCH_OPTIONS = { redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', mode: 'cors' };
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function bytesOfChunk(value) {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  return encoder.encode(String(value ?? ''));
+}
+
+// Read a response as bytes before any JSON parse. The byte cap is enforced while streaming, and an
+// oversize body is cancelled instead of being accumulated in memory.
+async function readResponseTextCapped(res, maxBytes = MAX_RESPONSE_BYTES) {
+  if (res?.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const bytes = bytesOfChunk(value);
+      total += bytes.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel('response-too-large'); } catch { /* already closed */ }
+        throw new AnalysisError('response-too-large', `more than ${maxBytes} bytes`);
+      }
+      chunks.push(bytes);
+    }
+    const all = new Uint8Array(total);
+    let at = 0;
+    for (const chunk of chunks) { all.set(chunk, at); at += chunk.byteLength; }
+    return decoder.decode(all);
+  }
+  if (typeof res?.text === 'function') {
+    const text = await res.text();
+    if (encoder.encode(text).byteLength > maxBytes) throw new AnalysisError('response-too-large', `more than ${maxBytes} bytes`);
+    return text;
+  }
+  throw new AnalysisError('malformed-output', 'unreadable response body');
+}
+
+// The abort timer covers the whole exchange, including the response body. It is cleared only in
+// finally after the body has been consumed or the exchange has failed.
+async function fetchTextWithTimeout(fetchImpl, url, init, timeoutMs, maxBytes = MAX_RESPONSE_BYTES) {
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new AnalysisError('timeout', `no complete response within ${timeoutMs} ms`));
+    }, timeoutMs);
+  });
+  const work = (async () => {
+    const res = await fetchImpl(url, { ...init, signal: controller.signal });
+    if (!res) return { res, text: '' };
+    const text = await readResponseTextCapped(res, maxBytes);
+    return { res, text };
+  })();
+  // The race keeps a stalled, non-abort-aware body reader from holding the operation open forever.
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+    work.catch(() => {});
+  }
+}
+
+function transportError(e, code) {
+  if (e instanceof AnalysisError && (e.code === 'timeout' || e.code === 'response-too-large')) return e;
+  return new AnalysisError(code, String(e && e.message || e));
+}
 
 export async function listOllamaModels(url, { fetchImpl = globalThis.fetch, timeoutMs = 5000 } = {}) {
   const v = validateOllamaUrl(url);
   if (!v.ok) throw new AnalysisError(v.code);
-  let res;
+  let out;
   try {
-    res = await withTimeout((signal) => fetchImpl(`${v.base}/api/tags`, { ...FETCH_OPTIONS, method: 'GET', signal }), timeoutMs);
+    out = await fetchTextWithTimeout(fetchImpl, `${v.base}/api/tags`, { ...FETCH_OPTIONS, method: 'GET' }, timeoutMs);
   } catch (e) {
-    throw new AnalysisError('unreachable', String(e && e.message || e));
+    throw transportError(e, 'unreachable');
   }
-  if (!res || !res.ok) throw new AnalysisError('unreachable', `status ${res && res.status}`);
-  const data = await res.json().catch(() => null);
-  const names = Array.isArray(data?.models) ? data.models.map((m) => m && m.name).filter((n) => validateModelName(n)) : [];
+  if (!out.res || !out.res.ok) throw new AnalysisError('unreachable', `status ${out.res && out.res.status}`);
+  let data;
+  try { data = JSON.parse(out.text); } catch { data = null; }
+  const entries = Array.isArray(data?.models) ? data.models : [];
+  const names = entries.filter((m) => !isRemoteOllamaModel(m)).map((m) => (typeof m === 'string' ? m : m && m.name)).filter((n) => validateModelName(n));
   return { base: v.base, models: names };
 }
 
@@ -176,16 +291,17 @@ export async function runOllama({ sentences, lang, url, model, fetchImpl = globa
   if (!v.ok) throw new AnalysisError(v.code);
   if (!validateModelName(model)) throw new AnalysisError('bad-model');
   const body = JSON.stringify({ model: model.trim(), prompt: buildPrompt(sentences, lang), stream: false, format: RESPONSE_SCHEMA, options: { temperature: 0 } });
-  let res;
+  let out;
   try {
-    res = await withTimeout((signal) => fetchImpl(`${v.base}/api/generate`, {
-      ...FETCH_OPTIONS, method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal
-    }), timeoutMs);
+    out = await fetchTextWithTimeout(fetchImpl, `${v.base}/api/generate`, {
+      ...FETCH_OPTIONS, method: 'POST', headers: { 'Content-Type': 'application/json' }, body
+    }, timeoutMs);
   } catch (e) {
-    throw new AnalysisError('unreachable', String(e && e.message || e));
+    throw transportError(e, 'unreachable');
   }
-  if (!res || !res.ok) throw new AnalysisError('model-error', `status ${res && res.status}`);
-  const data = await res.json().catch(() => null);
+  if (!out.res || !out.res.ok) throw new AnalysisError('model-error', `status ${out.res && out.res.status}`);
+  let data;
+  try { data = JSON.parse(out.text); } catch { data = null; }
   if (!data || typeof data.response !== 'string') throw new AnalysisError('malformed-output', 'no response field');
   return { raw: data.response, model: model.trim(), base: v.base };
 }
@@ -271,6 +387,12 @@ export async function analyzeNotice(text, opts = {}) {
     return { ok: false, mode, lang, code: e instanceof AnalysisError ? e.code : 'model-error', detail: e instanceof AnalysisError ? e.detail : String(e) };
   }
   const { verified, unverified } = verifyAnalysis(analysis, sentences);
+  for (const d of verified.deadlines) {
+    if (d.kind !== 'deadline' && d.kind !== 'date') {
+      const src = sentences.find((s) => s.n === d.source);
+      d.kind = src && isDeadlineSentence(src.text) ? 'deadline' : 'date';
+    }
+  }
   const missing = detectMissingInfo(text, sentences);
   return {
     ok: true,

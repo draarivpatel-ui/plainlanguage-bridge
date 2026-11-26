@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scanPII, redactPII, redactAllPersonal, maskValue, REDACTION_TOKENS, PII_TYPES } from '../js/pii-guard.mjs';
+import { scanPII, redactPII, redactAllPersonal, maskValue, REDACTION_TOKENS, PII_TYPES, resolveOverlaps, MAX_SCAN_CHARS } from '../js/pii-guard.mjs';
 import { SAMPLES, PRIVACY_DEMO_HEADER } from '../js/samples.mjs';
 
 const types = (text) => scanPII(text).findings.map((f) => f.type);
@@ -160,4 +160,64 @@ test('a filled-in form field is personal even with the word contact', () => {
 
 test('a form-style line that names an office stays public', () => {
   assert.equal(one('Front office phone: 555-555-0100').context, 'public');
+});
+
+// Adversarial review regressions: multilingual labels, multipart names and lowercase addresses.
+test('detects accented and multipart names completely', () => {
+  for (const name of ['José María García', 'María de la Cruz']) {
+    const f = scanPII(`Student name: ${name}`).findings.find((x) => x.type === 'name');
+    assert.ok(f, name);
+    assert.equal(f.value, name);
+  }
+});
+
+test('detects Spanish birth-date labels', () => {
+  for (const text of ['Fecha de nacimiento: 3 de marzo de 2012', 'Nacido el 03/03/2012', 'F.N. 2012-03-03']) {
+    assert.equal(scanPII(text).findings.some((f) => f.type === 'dob'), true, text);
+  }
+});
+
+test('detects lowercase street addresses', () => {
+  for (const address of ['123 oak st', '450 main avenue']) {
+    const f = scanPII(`home address: ${address}`).findings.find((x) => x.type === 'address');
+    assert.ok(f, address);
+    assert.equal(f.value.toLowerCase(), address);
+  }
+});
+
+test('detects hyphenated student and numeric IDs', () => {
+  for (const text of ['Student ID: STU-2026-4819', 'ID: 12-345-678']) {
+    const f = scanPII(text).findings.find((x) => x.type === 'id');
+    assert.ok(f, text);
+    assert.match(f.value, /-/);
+  }
+});
+
+test('personal contact emails stay in review even in a questions sentence', () => {
+  const personal = scanPII('For questions contact Jane at jane.doe@example.org.').findings.find((f) => f.type === 'email');
+  assert.equal(personal.context, 'personal');
+  for (const email of ['info@example.gov', 'admissions@example.edu', 'registrar@example.org', 'help@example.org']) {
+    assert.equal(scanPII(`For questions email ${email}.`).findings[0].context, 'public', email);
+  }
+});
+
+test('oversize input is refused before scanning work starts', () => {
+  const oversized = 'a'.repeat(MAX_SCAN_CHARS + 1) + 'jane.doe@example.org';
+  const t0 = performance.now();
+  const r = scanPII(oversized);
+  assert.equal(r.findings.length, 0);
+  assert.ok(performance.now() - t0 < 100);
+});
+
+test('overlap resolution is a linear sweep after sorting', () => {
+  const many = [];
+  for (let i = 0; i < 2500; i += 1) {
+    many.push({ type: 'phone', start: i * 4, end: i * 4 + 8, value: 'x' });
+    many.push({ type: 'id', start: i * 4 + 1, end: i * 4 + 5, value: 'x' });
+  }
+  const t0 = performance.now();
+  const out = resolveOverlaps(many);
+  assert.ok(out.length < many.length);
+  assert.ok(performance.now() - t0 < 500);
+  for (let i = 1; i < out.length; i += 1) assert.ok(out[i].start >= out[i - 1].end);
 });

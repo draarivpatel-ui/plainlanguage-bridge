@@ -237,7 +237,9 @@ textarea { width: 100%; resize: vertical; line-height: 1.5; font-size: 0.98rem; 
   .p-mode { margin: 0 0 6px; }
   .p-block { break-inside: avoid; margin: 0 0 6px; }
   .p-block h3 { font-size: 10.5pt; margin: 0 0 2px; border-bottom: 1px solid #777777; }
-  .p-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 18px; }
+  .p-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 18px; }
+  .p-grid > *, .p-block, .p-list li, .p-summary, .p-sources { min-width: 0; max-width: 100%; }
+  .p-list li, .p-list li *, .p-summary, .p-sources, .p-notice, .p-head h1 { overflow-wrap: anywhere; word-break: break-word; }
   .p-list { list-style: none; margin: 0; padding: 0; }
   .p-list li { margin: 0 0 2px; padding-left: 14px; position: relative; }
   .p-list li::before { content: ""; position: absolute; left: 2px; top: 0.45em; width: 5px; height: 5px; background: #000000; border-radius: 50%; }

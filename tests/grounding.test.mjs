@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  splitSentences, normalizeForMatch, extractCriticalTokens, findUnsupportedToken,
+  splitSentences, normalizeForMatch, extractCriticalTokens, findUnsupportedToken, extractFullDateKeys, instructionPolarity, polarityConflict,
   verifyClaim, verifySummaryLine, verifyAnalysis, GROUNDING_REASONS, extractDatePairs
 } from '../js/grounding.mjs';
 
@@ -223,4 +223,52 @@ test('a recombined Spanish date is caught', () => {
 
 test('extractDatePairs reads every supported form', () => {
   assert.deepEqual([...extractDatePairs('March 3, 4 de abril, 5/6 and Sept 9')].sort(), ['2-3', '3-4', '4-6', '8-9'].sort());
+});
+
+// Adversarial review regressions: exact values, exact dates, exact URLs and polarity.
+test('exact currency amounts cannot be mutated', () => {
+  const source = 'The fee is $12.50. Return the form on Friday.';
+  assert.equal(findUnsupportedToken('Pay $50.12.', source).kind, 'amount');
+  assert.equal(findUnsupportedToken('Pay $12.50.', source), null);
+});
+
+test('full dates cannot recombine a year from elsewhere', () => {
+  const source = 'The fair is March 3. The school year ends in 2026.';
+  assert.equal(findUnsupportedToken('The fair is March 3, 2026.', source).kind, 'date');
+  assert.equal(findUnsupportedToken('The fair is March 3.', source), null);
+  assert.deepEqual([...extractFullDateKeys('March 3, 2026')], ['2026-3-3']);
+});
+
+test('exact URLs include paths and unrecognized suffixes', () => {
+  const source = 'Register at example.school/apply today.';
+  assert.equal(findUnsupportedToken('Register at example.school/apply.', source), null);
+  assert.equal(findUnsupportedToken('Register at example.school.', source).kind, 'url');
+  assert.equal(findUnsupportedToken('Register at example.school/other.', source).kind, 'url');
+});
+
+test('a questions email cannot become a submission email', () => {
+  const source = 'For questions contact Jane at jane@example.org. Paper forms go to the office.';
+  assert.equal(findUnsupportedToken('Submit the application to jane@example.org.', source).kind, 'email-context');
+});
+
+test('negated instructions conflict with affirmative claims both ways', () => {
+  assert.deepEqual(instructionPolarity('Do not bring the signed consent form.'), { positive: false, negative: true });
+  assert.equal(polarityConflict('Bring the signed consent form.', 'Do not bring the signed consent form.'), true);
+  assert.equal(polarityConflict('Do not bring the signed consent form.', 'Bring the signed consent form.'), true);
+  assert.equal(polarityConflict('Bring the signed consent form.', 'Bring the signed consent form.'), false);
+  assert.equal(polarityConflict('Traiga el formulario.', 'No traiga el formulario.'), true);
+});
+
+test('a negated cited action cannot become an affirmative verified claim', () => {
+  const neg = splitSentences('Do not bring the signed consent form. Bring your student card.');
+  const r = verifyClaim({ text: 'Bring the signed consent form.', source: 1, quote: 'Do not bring the signed consent form' }, neg);
+  assert.equal(r.reason, 'polarity-conflict');
+});
+
+test('missing and out-of-range citations are never repaired into verification', () => {
+  for (const source of [null, undefined, '', 0, 999, 'S999']) {
+    const r = verifyClaim({ text: 'The clinic opens at 8:00 a.m.', source, quote: 'The clinic opens at 8:00 a.m.' }, S);
+    assert.equal(r.ok, false, JSON.stringify(source));
+    assert.equal(r.reason, 'bad-source-index');
+  }
 });

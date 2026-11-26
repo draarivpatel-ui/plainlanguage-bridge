@@ -15,7 +15,7 @@ const state = {
   lang: 'en',
   mode: MODES.BASELINE,
   sampleId: null,
-  pii: { findings: [], checked: new Set() },
+  pii: { findings: [], checked: new Set(), unchecked: new Set() },
   redactedCount: null,
   result: null,
   error: null,
@@ -25,7 +25,8 @@ const state = {
   selftest: null,
   highlighted: null,
   scanTimer: null,
-  runs: 0
+  runs: 0,
+  requestSeq: 0
 };
 
 function el(tag, attrs = {}, ...children) {
@@ -78,16 +79,31 @@ function renderCharCount() {
 
 // ---------- privacy gate ----------
 
+function findingKey(f) {
+  return `${f.type}:${String(f.value).normalize('NFKC')}`;
+}
+
 function rescanPII() {
   const text = $('notice-input').value;
+  if (text.length > MAX_INPUT_CHARS) {
+    state.pii = { findings: [], checked: new Set(), unchecked: new Set() };
+    state.error = { code: 'too-long' };
+    renderPII();
+    renderResults();
+    return;
+  }
+  if (state.error && state.error.code === 'too-long') state.error = null;
   const scan = scanPII(text);
   const prev = state.pii;
   const checked = new Set();
+  // Consent belongs to the exact value and type, never to a position. A same-length replacement
+  // therefore has a different key and returns to the default review state.
   for (const f of scan.findings) {
-    const same = prev.findings.find((p) => p.start === f.start && p.end === f.end && p.type === f.type);
-    if (same ? prev.checked.has(same.id) : f.context === 'personal') checked.add(f.id);
+    const key = findingKey(f);
+    if (prev.checked.has(key)) checked.add(key);
+    else if (!(prev.unchecked && prev.unchecked.has(key)) && f.context === 'personal') checked.add(key);
   }
-  state.pii = { findings: scan.findings, checked };
+  state.pii = { findings: scan.findings, checked, unchecked: prev.unchecked || new Set() };
   renderPII();
 }
 
@@ -113,8 +129,10 @@ function renderPII() {
     $('pii-list').replaceChildren(...findings.map((f) => {
       const id = `pii-${f.id}`;
       return el('li', { class: `pii-item is-${f.context}` },
-        el('input', { type: 'checkbox', id, checked: checked.has(f.id), onchange: (e) => {
-          if (e.target.checked) state.pii.checked.add(f.id); else state.pii.checked.delete(f.id);
+        el('input', { type: 'checkbox', id, checked: checked.has(findingKey(f)), onchange: (e) => {
+          const key = findingKey(f);
+          if (e.target.checked) { state.pii.checked.add(key); state.pii.unchecked.delete(key); }
+          else { state.pii.checked.delete(key); state.pii.unchecked.add(key); }
           if (state.error && state.error.code === 'pii-unresolved') state.error = null;
           renderAnalyzeGate();
         } }),
@@ -136,11 +154,14 @@ function renderAnalyzeGate() {
 
 function redactChecked() {
   const input = $('notice-input');
-  const { findings, checked } = state.pii;
-  const r = redactPII(input.value, findings, (f) => checked.has(f.id));
+  // Redaction rescans the exact text being edited so stale positions can never survive an edit.
+  const scan = scanPII(input.value);
+  const keys = new Set([...state.pii.checked]);
+  const freshChecked = new Set(scan.findings.filter((f) => keys.has(findingKey(f))).map((f) => findingKey(f)));
+  const r = redactPII(input.value, scan.findings, (f) => freshChecked.has(findingKey(f)));
   input.value = r.text;
   state.redactedCount = r.redacted;
-  state.pii = { findings: [], checked: new Set() };
+  state.pii = { findings: [], checked: new Set(), unchecked: new Set() };
   invalidateResult();
   rescanPII();
   renderCharCount();
@@ -198,12 +219,26 @@ function invalidateResult() {
   renderResults();
 }
 
+function inputHash(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return `${text.length}:${h.toString(16)}`;
+}
+
 async function runAnalysis() {
   if (state.busy) return;
   clearTimeout(state.scanTimer);
   rescanPII(); // the gate never relies on the debounced scan having run
   const text = $('notice-input').value;
   state.error = null;
+  if (text.length > MAX_INPUT_CHARS) {
+    state.error = { code: 'too-long' };
+    renderResults();
+    return;
+  }
   if (state.pii.checked.size > 0) {
     state.error = { code: 'pii-unresolved' };
     renderResults();
@@ -212,6 +247,9 @@ async function runAnalysis() {
     return;
   }
   const acknowledgedPII = state.pii.findings.some((f) => f.context === 'personal');
+  state.pii = { findings: scanPII(text).findings, checked: state.pii.checked, unchecked: state.pii.unchecked };
+  const requestSeq = ++state.requestSeq;
+  const binding = { inputHash: inputHash(text), sampleId: state.sampleId, lang: state.lang };
   state.busy = true;
   $('analyze-btn').disabled = true;
   $('analyze-btn').textContent = tr('analyzing');
@@ -224,10 +262,11 @@ async function runAnalysis() {
       acknowledgedPII,
       allowDownload: state.mode === MODES.BROWSER
     });
-    if (r.ok) {
-      state.result = { ...r, sampleId: state.sampleId };
+    const current = inputHash($('notice-input').value) === binding.inputHash && state.sampleId === binding.sampleId && state.lang === binding.lang && state.requestSeq === requestSeq;
+    if (r.ok && current) {
+      state.result = { ...r, sampleId: binding.sampleId, binding, requestSeq };
       state.highlighted = null;
-    } else {
+    } else if (!r.ok && current) {
       state.result = null;
       state.error = { code: r.code };
     }
@@ -382,7 +421,7 @@ function renderPrint() {
 
   const printed = el('div', { class: 'p-grid' },
     block('actions.heading', v.actions, PRINT_CAPS.actions, (a) => box(a.text, a.source)),
-    block('deadlines.heading', v.deadlines, PRINT_CAPS.deadlines, (d) => el('li', {}, el('strong', { text: `${tr(d.kind === 'date' ? 'kind.date' : 'kind.deadline')}: ` }), clip(d.text), ' ', cite(d.source))),
+    block('deadlines.heading', v.deadlines, PRINT_CAPS.deadlines, (d) => el('li', {}, el('strong', { text: `${tr(d.kind === 'date' ? 'kind.date' : 'kind.deadline')}: ` }), d.text, ' ', cite(d.source))),
     block('documents.heading', v.documents, PRINT_CAPS.documents, (d) => box(d.text, d.source)),
     block('contacts.heading', v.contacts, PRINT_CAPS.contacts, (c) => el('li', {}, clip(c.text), ' ', cite(c.source))));
 
@@ -407,6 +446,7 @@ function renderPrint() {
       el('p', { class: 'p-notice', text: sample ? sample.title[state.lang] : tr('print.pasted') })),
     el('p', { class: 'p-authority', text: tr('authority') }),
     el('p', { class: 'p-mode' }, el('strong', { text: `${tr('results.mode')}: ` }), modeLabel(r.mode), r.model ? ` (${r.model})` : ''),
+    r.mode === MODES.BASELINE && r.lang === 'es' ? el('p', { class: 'p-lang meta', text: tr('results.baselineEs') }) : null,
     summary, printed, missing, sources,
     el('p', { class: 'p-foot', text: tr('print.footer') }));
 }
@@ -430,8 +470,9 @@ async function setLang(lang) {
   renderStatic();
   renderPII();
   if (state.result && state.result.mode === MODES.BASELINE) {
-    const r = await analyzeNotice(state.result.text, { mode: MODES.BASELINE, lang });
-    if (r.ok) state.result = { ...r, sampleId: state.result.sampleId };
+    const prior = state.result;
+    const r = await analyzeNotice(prior.text, { mode: MODES.BASELINE, lang });
+    if (r.ok) state.result = { ...r, sampleId: prior.sampleId, binding: { ...prior.binding, lang }, requestSeq: prior.requestSeq };
   }
   renderResults();
   renderSelfTest();
@@ -444,7 +485,7 @@ function loadText(text, sampleId) {
   $('notice-input').value = text;
   state.sampleId = sampleId;
   state.redactedCount = null;
-  state.pii = { findings: [], checked: new Set() };
+  state.pii = { findings: [], checked: new Set(), unchecked: new Set() };
   invalidateResult();
   rescanPII();
   renderCharCount();
@@ -487,7 +528,14 @@ function boot() {
     try { state.selftest = await runSelfTests(); } finally { $('selftest-run').disabled = false; }
     renderSelfTest();
   });
-  window.addEventListener('beforeprint', renderPrint);
+  window.addEventListener('beforeprint', () => {
+    const current = state.result && inputHash($('notice-input').value) === state.result.binding?.inputHash && state.sampleId === state.result.binding?.sampleId && state.lang === state.result.binding?.lang;
+    if (state.result && !current) {
+      state.result = null;
+      state.error = { code: 'stale-print' };
+      renderResults();
+    } else renderPrint();
+  });
 
   detectBrowserAI(state.lang).then((s) => { state.browserState = s; renderBrowserStatus(); });
   document.documentElement.classList.add('is-ready');

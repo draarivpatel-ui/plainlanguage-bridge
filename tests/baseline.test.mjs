@@ -183,3 +183,28 @@ test('"due to" becomes "because of" only in its causal sense', () => {
   assert.equal(simplifySentence('The form is due to the counseling office by Friday.'), 'The form is due to the counseling office by Friday.');
   assert.equal(simplifySentence('All forms are due to the coordinator on Friday.'), 'All forms are due to the coordinator on Friday.');
 });
+
+// Adversarial review regressions: deadlines are not office hours or event dates.
+test('office hours are dates, not deadlines', () => {
+  const text = 'The counseling office is open 8:00 a.m. to 1:00 p.m. on July 30. Students may visit with questions.';
+  const a = extractBaseline(text, 'en');
+  assert.equal(a.deadlines.some((d) => d.kind === 'deadline'), false);
+});
+
+test('a workshop date does not suppress a missing application deadline', () => {
+  const text = 'Register for the coding workshop. The workshop begins on Saturday, August 8 at 10:00 a.m.';
+  assert.ok(detectMissingInfo(text).includes('deadline'));
+});
+
+test('a submission date remains a real deadline', () => {
+  const text = 'Submit the application by Friday, August 8. The office is open on Monday.';
+  const a = extractBaseline(text, 'en');
+  assert.ok(a.deadlines.some((d) => d.kind === 'deadline'));
+  assert.ok(!detectMissingInfo(text).includes('deadline'));
+});
+
+test('a negated instruction is not an affirmative checklist item', () => {
+  const a = extractBaseline('Do not bring the signed consent form. Bring your student card.', 'en');
+  assert.equal(a.actions.some((x) => x.negative && /do not bring/i.test(x.text)), true);
+  assert.equal(a.actions.some((x) => !x.negative && /^bring the signed consent form/i.test(x.text)), false);
+});

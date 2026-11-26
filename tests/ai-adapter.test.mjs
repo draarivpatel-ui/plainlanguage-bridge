@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   validateInput, validateOllamaUrl, validateModelName, parseModelOutput, buildPrompt, analyzeNotice,
-  listOllamaModels, detectBrowserAI, MODES, MAX_INPUT_CHARS, OLLAMA_DEFAULT_URL, LOOPBACK_HOSTS
+  listOllamaModels, detectBrowserAI, MODES, MAX_INPUT_CHARS, OLLAMA_DEFAULT_URL, LOOPBACK_HOSTS, MAX_RESPONSE_BYTES
 } from '../js/ai-adapter.mjs';
 import { splitSentences } from '../js/grounding.mjs';
 import { scanPII, redactAllPersonal } from '../js/pii-guard.mjs';
@@ -33,7 +33,7 @@ function fakeFetch(handler) {
   fn.calls = calls;
   return fn;
 }
-const jsonResponse = (obj, ok = true, status = 200) => ({ ok, status, json: async () => obj });
+const jsonResponse = (obj, ok = true, status = 200) => { const text = JSON.stringify(obj); return { ok, status, text: async () => text, json: async () => obj }; };
 
 // ---------- input ----------
 
@@ -353,4 +353,61 @@ test('results carry only the source reading grade, not a non-comparable summary 
     assert.equal(typeof r.grade.source, 'number');
     assert.deepEqual(Object.keys(r.grade), ['source']);
   }
+});
+
+// Adversarial review regressions: remote model filtering, strict JSON, timeouts and byte caps.
+test('cloud-tagged and remote-looking model names are refused', async () => {
+  for (const name of ['llama3.2:cloud', 'https://api.example.org/model', 'example.org/llama', 'sha256:abcdef']) {
+    assert.equal(validateModelName(name), false, name);
+    const f = fakeFetch(() => jsonResponse({ response: goodModelJSON() }));
+    const r = await analyzeNotice(NOTICE, { mode: MODES.OLLAMA, model: name, fetchImpl: f });
+    assert.equal(r.code, 'bad-model');
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('model discovery filters cloud tags and remote metadata', async () => {
+  const f = fakeFetch(() => jsonResponse({ models: [
+    { name: 'local:7b' },
+    { name: 'llama3.2:cloud' },
+    { name: 'remoteproxy', remote_model: 'gpt-cloud' },
+    { name: 'remotehost', details: { remote_host: 'https://api.example.org' } },
+    { name: 'nested', meta: { upstream: { remote_url: 'https://api.example.org' } } }
+  ] }));
+  const r = await listOllamaModels('http://localhost:11434', { fetchImpl: f });
+  assert.deepEqual(r.models, ['local:7b']);
+});
+
+test('strict JSON parsing rejects arrays, prose and malformed fences', () => {
+  for (const bad of [
+    '[{"summary":[]}]',
+    'prefix {"summary":[]} suffix',
+    '```json\n{"summary":[]}\n``` trailing',
+    '```json\n{"summary":[]}',
+    '{"summary":[]}\n```'
+  ]) assert.equal(parseModelOutput(bad).code, 'malformed-output', bad.slice(0, 20));
+  const good = parseModelOutput('```json\n{"summary":[{"text":"A clinic is coming.","sources":[1]}],"actions":[],"deadlines":[],"documents":[],"contacts":[],"notes":[]}\n```');
+  assert.equal(good.ok, true);
+});
+
+test('a stalled response body times out instead of hanging open', async () => {
+  const never = new ReadableStream({ start() {} });
+  const f = fakeFetch(async () => ({ ok: true, status: 200, body: never }));
+  const started = Date.now();
+  const r = await analyzeNotice(NOTICE, { mode: MODES.OLLAMA, model: 'm', fetchImpl: f, timeoutMs: 30 });
+  assert.equal(r.code, 'timeout');
+  assert.ok(Date.now() - started < 1000);
+});
+
+test('an over-cap response body is cancelled before JSON parsing', async () => {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode('{"response":"' + 'x'.repeat(600 * 1024) + '"}'));
+      controller.close();
+    }
+  });
+  const f = fakeFetch(async () => ({ ok: true, status: 200, body }));
+  const r = await analyzeNotice(NOTICE, { mode: MODES.OLLAMA, model: 'm', fetchImpl: f });
+  assert.equal(r.code, 'response-too-large');
 });

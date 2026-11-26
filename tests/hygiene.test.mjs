@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseFinalTapSummary } from '../scripts/tap-summary.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEXT_EXT = new Set(['.mjs', '.js', '.html', '.css', '.md', '.json', '.txt', '.svg', '']);
@@ -202,8 +203,10 @@ test('browser audit spawns Chrome inside try and handles error and close', () =>
 test('browser audit writes into the repo only with --update-artifacts', () => {
   const src = AUDIT();
   assert.match(src, /const updateArtifacts = process\.argv\.includes\('--update-artifacts'\);/);
-  assert.match(src, /if \(updateArtifacts\) \{\s*fs\.mkdirSync\(evidenceDir/);
+  assert.match(src, /if \(updateArtifacts\) writeArtifactFile\(evidenceDir/);
   assert.match(src, /--artifacts-dir must be outside the repository/);
+  assert.match(src, /assertNoSymlinkAncestors/);
+  assert.match(src, /lstatSync/);
 });
 
 test('the count verifier forces the TAP reporter and one test at a time', () => {
@@ -215,4 +218,13 @@ test('the count verifier forces the TAP reporter and one test at a time', () => 
 
 test('the local server binds to loopback only', () => {
   assert.match(read(path.join(ROOT, 'scripts', 'serve.mjs')), /\.listen\(port, '127\.0\.0\.1'/);
+});
+
+test('the TAP parser reads only the final summary block', () => {
+  const out = parseFinalTapSummary('TAP version 13\n# diagnostic says pass 1\nok 1 real\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1.2\n');
+  assert.equal(out.tests, 1);
+  assert.equal(out.pass, 1);
+  assert.equal(parseFinalTapSummary('# pass 1\nok 1 x\n'), null);
+  const decoy = parseFinalTapSummary('# tests 99\n# suites 0\n# pass 99\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1\nok 1 real\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2\n');
+  assert.equal(decoy.tests, 1);
 });

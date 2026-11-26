@@ -14,7 +14,20 @@ const WEEKDAY_ALT = '(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)'
 const DATE_RE = new RegExp(String.raw`\b(?:${WEEKDAY_ALT},?\s+)?${MONTH_ALT}\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,\s*(\d{4}))?`, 'g');
 const NUMERIC_DATE_RE = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/g;
 const TIME_RE = /\b\d{1,2}(?::\d{2})?\s*(?:a\.m\.|p\.m\.|am\b|pm\b)/i;
-const DEADLINE_CUE = /\b(by|due|before|no later than|deadline|until|prior to|last day|closes?|expires?)\b/i;
+const DEADLINE_CUE = /\b(due|before|no later than|deadline|prior to|last day|closes?|expires?)\b/i;
+const DEADLINE_BY_RE = /\b(?:by|until)\b/i;
+const DEADLINE_ACTION_RE = /\b(submit|return|due|deadline|register|registration|apply|application|sign up|enroll\w*|form|permission|accept\w*)\b/i;
+const OFFICE_HOURS_RE = /\b(?:office|help desk|front desk|services|hours)\b[^.]*\b(?:open|hours|available)\b|\b(?:open|hours)\b[^.]*\b(?:office|help desk|front desk|services)\b/i;
+
+// A date is a deadline only when a submission-oriented cue supports it. Office or help-desk
+// opening hours and event start dates remain dates, not deadlines.
+export function isDeadlineSentence(sentence) {
+  const s = String(sentence || '');
+  if (!findDates(s).length) return false;
+  if (DEADLINE_CUE.test(s)) return true;
+  if (OFFICE_HOURS_RE.test(s)) return /\b(?:submit|return|due|deadline)\b/i.test(s);
+  return DEADLINE_BY_RE.test(s) && DEADLINE_ACTION_RE.test(s);
+}
 
 const ACTION_VERBS = [
   ['turn in', 'Entregar'], ['fill out', 'Llenar'], ['pick up', 'Recoger'], ['sign up', 'Inscribirse'], ['submit', 'Entregar'],
@@ -199,7 +212,7 @@ export function extractBaseline(text, lang = 'en', sentences = splitSentences(te
     return {
       s,
       dates,
-      deadline: dates.length > 0 && DEADLINE_CUE.test(s.text),
+      deadline: dates.length > 0 && isDeadlineSentence(s.text),
       action: detectAction(s.text),
       docs: findDocuments(s.text),
       contact: findContacts(s.text)
@@ -212,7 +225,8 @@ export function extractBaseline(text, lang = 'en', sentences = splitSentences(te
     text: es ? `${e.action.es}: ${q(e)}` : simplifySentence(e.s.text),
     source: e.s.n,
     quote: quoteOf(e),
-    verb: e.action.verb
+    verb: e.action.verb,
+    negative: e.action.verb === 'avoid'
   }));
 
   const deadlines = entries.filter((e) => e.dates.length).map((e) => {
@@ -284,7 +298,9 @@ export function detectMissingInfo(text, sentences = splitSentences(text)) {
   const missing = [];
   if (!src.trim()) return missing;
   const anyDate = sentences.some((s) => findDates(s.text).length > 0);
-  if (!anyDate) missing.push('deadline');
+  const anyDeadline = sentences.some((s) => isDeadlineSentence(s.text));
+  const needsDeadline = /\b(apply|application|register|registration|sign up|submit|return|enroll\w*|permission|form)\b/i.test(src);
+  if (!anyDate || (needsDeadline && !anyDeadline)) missing.push('deadline');
   if (COST_TRIGGER.test(src) && !COST_CUE.test(src)) missing.push('cost');
   const anyContact = sentences.some((s) => findContacts(s.text)) || CONTACT_CUE.test(src);
   if (!anyContact) missing.push('contact');

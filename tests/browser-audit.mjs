@@ -23,6 +23,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const TIMEOUT = Number(process.env.CDP_TIMEOUT_MS || 45000);
 const updateArtifacts = process.argv.includes('--update-artifacts');
+// Validate an optional artifact destination before allocating any scratch directory, so a rejected
+// destination leaves nothing behind.
+const extraDirArg = process.argv.find((a) => a.startsWith('--artifacts-dir='));
+const extraDir = extraDirArg ? path.resolve(extraDirArg.slice('--artifacts-dir='.length)) : null;
+if (extraDir && (extraDir === root || extraDir.startsWith(root + path.sep))) throw new Error('--artifacts-dir must be outside the repository; use --update-artifacts for tracked evidence');
+if (extraDir && !path.isAbsolute(extraDir)) throw new Error('--artifacts-dir must be absolute');
 const tmpRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'plb-audit-'));
 const profileDir = path.join(tmpRoot, 'chrome-profile');
 const tmpArtifacts = path.join(tmpRoot, 'artifacts');
@@ -39,21 +45,47 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? `  (${detail})` : ''}`);
 }
 
-// Optional extra copy for local inspection, e.g. --artifacts-dir=/path/outside/the/repo
-const extraDirArg = process.argv.find((a) => a.startsWith('--artifacts-dir='));
-const extraDir = extraDirArg ? path.resolve(extraDirArg.slice('--artifacts-dir='.length)) : null;
-if (extraDir && (extraDir === root || extraDir.startsWith(root + path.sep))) throw new Error('--artifacts-dir must be outside the repository; use --update-artifacts for tracked evidence');
+function assertSafeArtifactName(name) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(name) || path.basename(name) !== name) throw new Error(`unsafe artifact name ${name}`);
+}
+
+function assertNoSymlinkAncestors(dir) {
+  let cur = path.resolve(dir);
+  const chain = [];
+  while (true) {
+    chain.push(cur);
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  for (const part of chain.reverse()) {
+    if (!fs.existsSync(part)) break;
+    const st = fs.lstatSync(part);
+    if (st.isSymbolicLink()) throw new Error(`artifact path has a symlinked ancestor: ${part}`);
+    if (!st.isDirectory()) throw new Error(`artifact path ancestor is not a directory: ${part}`);
+  }
+}
+
+function writeArtifactFile(dir, name, buf, allowOverwrite) {
+  assertSafeArtifactName(name);
+  assertNoSymlinkAncestors(dir);
+  fs.mkdirSync(dir, { recursive: true });
+  assertNoSymlinkAncestors(dir);
+  const dest = path.join(dir, name);
+  if (fs.existsSync(dest)) {
+    const st = fs.lstatSync(dest);
+    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`refusing unsafe artifact destination: ${dest}`);
+    if (!allowOverwrite) throw new Error(`refusing to overwrite existing artifact: ${dest}`);
+  }
+  const tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
+  fs.writeFileSync(tmp, buf, { flag: 'wx' });
+  fs.renameSync(tmp, dest);
+}
 
 function saveArtifact(name, buf) {
-  fs.writeFileSync(path.join(tmpArtifacts, name), buf);
-  if (extraDir) {
-    fs.mkdirSync(extraDir, { recursive: true });
-    fs.writeFileSync(path.join(extraDir, name), buf);
-  }
-  if (updateArtifacts) {
-    fs.mkdirSync(evidenceDir, { recursive: true });
-    fs.writeFileSync(path.join(evidenceDir, name), buf);
-  }
+  writeArtifactFile(tmpArtifacts, name, buf, false);
+  if (extraDir) writeArtifactFile(extraDir, name, buf, true);
+  if (updateArtifacts) writeArtifactFile(evidenceDir, name, buf, true);
 }
 
 function freePort() {
@@ -122,11 +154,8 @@ class CDP {
 
 // Saved only to the temp folder (and --artifacts-dir), never to tracked evidence: these show a mocked model.
 function saveTempOnly(name, buf) {
-  fs.writeFileSync(path.join(tmpArtifacts, name), buf);
-  if (extraDir) {
-    fs.mkdirSync(extraDir, { recursive: true });
-    fs.writeFileSync(path.join(extraDir, name), buf);
-  }
+  writeArtifactFile(tmpArtifacts, name, buf, false);
+  if (extraDir) writeArtifactFile(extraDir, name, buf, true);
 }
 
 // A fake Chrome Prompt API for the browser check. It returns one set of grounded claims plus invented
@@ -154,7 +183,7 @@ function fakeLanguageModelScript() {
     window.LanguageModel = {
       availability: async () => 'available',
       create: async () => ({
-        prompt: async () => (window.__fakeLM === 'malformed' ? '{"summary": [ {"text": "unfinished' : GOOD),
+        prompt: async () => (window.__fakeLM === 'hold' ? new Promise((resolve) => { window.__releaseLM = () => resolve(GOOD); }) : window.__fakeLM === 'malformed' ? '{"summary": [ {"text": "unfinished' : GOOD),
         destroy() {}
       })
     };
@@ -213,7 +242,9 @@ async function main() {
     cdp.on('Log.entryAdded', (p) => { if (p.entry.level === 'error' || p.entry.level === 'warning') errors.console.push(`${p.entry.source}: ${p.entry.text} ${p.entry.url || ''}`); });
     cdp.on('Network.requestWillBeSent', (p) => {
       const u = p.request.url;
-      if (!u.startsWith(origin) && !u.startsWith('data:') && !u.startsWith('blob:')) errors.external.push(u);
+      let reqOrigin = null;
+      try { reqOrigin = new URL(u).origin; } catch { reqOrigin = null; }
+      if (reqOrigin !== origin && !u.startsWith('data:') && !u.startsWith('blob:')) errors.external.push(u);
     });
     cdp.on('Network.loadingFailed', (p) => { if (!p.canceled) errors.failed.push(`${p.errorText} ${p.requestId}`); });
     cdp.on('Network.responseReceived', (p) => { if (p.response.status >= 400) errors.badStatus.push(`${p.response.status} ${p.response.url}`); });
@@ -357,7 +388,7 @@ async function main() {
     await pickSample('library-coding-workshop');
     await analyze();
     const missing = await cdp.eval(`[...document.querySelectorAll('#missing-panel [data-missing]')].map((e) => e.dataset.missing)`);
-    check('a notice with only public office contacts shows a calm note, not the warning', (await cdp.eval(`document.getElementById('pii-panel').hidden`)) && (await text('#pii-clean')) === 'No personal details found. 2 public contacts kept for the reader.', await text('#pii-clean'));
+    check('a notice with only public office contacts shows a calm note, not the warning', (await cdp.eval(`document.getElementById('pii-panel').hidden`)) && (await text('#pii-clean')) === `${STRINGS.en['pii.clean']} 2 public contacts kept for the reader.`, await text('#pii-clean'));
     check('library sample flags the missing cost', JSON.stringify(missing) === '["cost"]', JSON.stringify(missing));
     check('reading-level estimate is shown', /grade/.test(await text('#results-body')));
     await click('#results-body .cite', 'first citation');
@@ -367,7 +398,6 @@ async function main() {
     await cdp.eval('window.scrollTo(0, 0); true');
     await shot('desktop-en-results');
     await fullShot('desktop-en-full');
-
     // Screen hides the print sheet with CSS; print media hides the app and shows the sheet.
     check('print sheet is hidden on screen by CSS', (await cdp.eval(`getComputedStyle(document.getElementById('print-sheet')).display`)) === 'none');
     check('print sheet has no permanent aria-hidden', !(await cdp.eval(`document.getElementById('print-sheet').hasAttribute('aria-hidden')`)));
@@ -376,7 +406,36 @@ async function main() {
     check('print media shows only the summary sheet', printView.app === 'none' && printView.sheet === 'block');
     check('print sheet keeps the authority banner, mode disclosure, citations and missing flags',
       printView.text.includes(STRINGS.en.authority) && printView.text.includes(STRINGS.en['engine.baseline']) && /\[S\d+\]/.test(printView.text) && printView.text.includes(STRINGS.en['missing.cost']));
+    const readablePrint = await cdp.eval(`(() => {
+      const sheet = document.getElementById('print-sheet');
+      const items = [...sheet.querySelectorAll('li, p, h1, h3')];
+      const visible = items.filter((e) => e.getClientRects().length > 0 && e.textContent.trim()).length;
+      return { visible, text: sheet.innerText, overflow: sheet.scrollWidth - sheet.clientWidth };
+    })()`);
+    check('print layout renders visible text without horizontal overflow', readablePrint.visible > 10 && readablePrint.overflow <= 1, JSON.stringify(readablePrint.overflow));
     await shot('print-preview-en');
+    await cdp.send('Emulation.setEmulatedMedia', { media: '' });
+
+    // A very long unbroken form name must wrap inside its cell and leave the deadline readable.
+    await pickSample('');
+    await click('#clear-input');
+    const longForm = `Return the ${'X'.repeat(180)} form by Friday, July 30 at 1:00 p.m. Call the office at 555-555-0100.`;
+    await typeInto('#notice-input', longForm);
+    await analyze();
+    await cdp.send('Emulation.setEmulatedMedia', { media: 'print' });
+    const longPrint = await cdp.eval(`(() => {
+      const sheet = document.getElementById('print-sheet');
+      const grid = sheet.querySelector('.p-grid');
+      const blocks = [...sheet.querySelectorAll('.p-block, .p-grid > *')];
+      return {
+        text: sheet.innerText,
+        sheetOverflow: sheet.scrollWidth - sheet.clientWidth,
+        gridOverflow: grid ? grid.scrollWidth - grid.clientWidth : 99,
+        blockOverflows: blocks.map((e) => e.scrollWidth - e.clientWidth)
+      };
+    })()`);
+    check('a long unbroken form name wraps without pushing the July 30 deadline off the print sheet',
+      longPrint.text.includes('July 30') && longPrint.text.includes('1:00 p.m.') && !/1\s*…/.test(longPrint.text) && longPrint.sheetOverflow <= 1 && longPrint.gridOverflow <= 1 && longPrint.blockOverflows.every((n) => n <= 1), JSON.stringify({ sheet: longPrint.sheetOverflow, grid: longPrint.gridOverflow, blocks: longPrint.blockOverflows }));
     await cdp.send('Emulation.setEmulatedMedia', { media: '' });
 
     // Flood sample: missing deadline and contact.
@@ -403,6 +462,8 @@ async function main() {
     await cdp.eval('window.scrollTo(0, 0); true');
     await shot('desktop-es-results');
     await cdp.send('Emulation.setEmulatedMedia', { media: 'print' });
+    const esPrint = await cdp.eval(`document.getElementById('print-sheet').textContent`);
+    check('Spanish print sheet keeps content and the original-language disclosure', esPrint.includes(STRINGS.es['results.baselineEs']) && esPrint.includes(STRINGS.es['engine.baseline']) && esPrint.length > 500, `${esPrint.length} chars`);
     await shot('print-preview-es');
     await cdp.send('Emulation.setEmulatedMedia', { media: '' });
     await setLang('en');
@@ -418,6 +479,12 @@ async function main() {
     await shot('desktop-privacy-gate');
     await analyze();
     check('analysis is blocked while checked details remain', (await text('#input-error')) === STRINGS.en['error.pii-unresolved'] && !(await cdp.eval(`Boolean(document.getElementById('mode-badge'))`)));
+    // Consent is keyed by exact value and type: replacing the phone with a same-length value must not
+    // inherit an unchecked choice for the old value.
+    await click('#pii-4');
+    await cdp.eval(`(() => { const input = document.getElementById('notice-input'); input.value = input.value.replace('555-555-0199', '555-555-0299'); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await sleep(350);
+    check('a same-length replacement phone returns to review instead of inheriting consent', (await cdp.eval(`document.querySelectorAll('#pii-list input:checked').length`)) === 6);
     await click('#redact-btn');
     await sleep(400);
     const after = await cdp.eval(`document.getElementById('notice-input').value`);
@@ -435,8 +502,18 @@ async function main() {
     const xss = await cdp.eval(`({ pwned: window.__pwned === undefined, imgs: document.querySelectorAll('#app img, #print-sheet img').length, scripts: document.querySelectorAll('#app script, #print-sheet script').length, shown: document.getElementById('source-list').textContent.includes('<img'), err: document.getElementById('input-error').textContent, badge: Boolean(document.getElementById('mode-badge')), val: document.getElementById('notice-input').value.slice(0, 40) })`);
     check('pasted markup is shown as text and never runs', xss.pwned && xss.imgs === 0 && xss.scripts === 0 && xss.shown, JSON.stringify(xss));
 
+    await cdp.eval(`(() => { const input = document.getElementById('notice-input'); input.value = 'a'.repeat(20001); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await sleep(350);
+    check('oversize input is rejected on the debounced path before scanning', (await text('#input-error')) === STRINGS.en['error.too-long'].replace('{max}', '20000'));
+    await click('#analyze-btn');
+    await sleep(200);
+    check('oversize input is rejected again on the immediate submit path', (await text('#input-error')) === STRINGS.en['error.too-long'].replace('{max}', '20000') && !(await cdp.eval(`Boolean(document.getElementById('mode-badge'))`)));
+    await click('#clear-input');
+    await typeInto('#notice-input', 'Return the permission form by Friday, March 5. Call the office at 555-555-0100.');
+
     // Local model address must be loopback: a remote host is refused before any request.
-    await click('#mode-ollama');
+    await click('#choice-ollama');
+    for (let i = 0; i < 40 && !(await cdp.eval(`document.getElementById('ollama-fields').classList.contains('is-active')`)); i += 1) await sleep(50);
     await typeInto('#ollama-url', 'http://evil.example.org:11434');
     await click('#ollama-connect');
     await sleep(300);
@@ -507,6 +584,13 @@ async function main() {
     await cdp.eval(`window.__fakeLM = 'malformed'; true`);
     await analyze();
     check('[mocked model] malformed model output shows an error and no result at all', (await text('#input-error')) === STRINGS.en['error.malformed-output'] && !(await cdp.eval(`Boolean(document.getElementById('mode-badge'))`)));
+    await cdp.eval(`window.__fakeLM = 'hold'; true`);
+    await analyze();
+    await cdp.eval(`(() => { const input = document.getElementById('notice-input'); input.value = 'Bring the new form by Friday, May 1.'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await cdp.eval(`window.__releaseLM(); true`);
+    await sleep(500);
+    check('[mocked model] a late response is discarded after the notice changes', !(await cdp.eval(`Boolean(document.getElementById('mode-badge'))`)));
+    await cdp.eval(`window.__fakeLM = ''; true`);
     await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: fakeId });
 
     // ---------- mobile ----------
@@ -561,7 +645,8 @@ async function main() {
     server.close();
     console.log(`artifacts: ${updateArtifacts ? 'docs/evidence (updated) and ' : ''}temp folder (removed after the run)`);
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    check('Chrome shut down and the temp profile was removed', !fs.existsSync(tmpRoot));
+    check('Chrome exited with status 0', chrome && chrome.exitCode === 0, `exit ${chrome && chrome.exitCode}, signal ${chrome && chrome.signalCode}`);
+    check('the temp profile was removed', !fs.existsSync(tmpRoot));
   }
   const passed = results.filter((r) => r.ok).length;
   console.log(`\nbrowser audit: ${passed}/${results.length} checks passed`);

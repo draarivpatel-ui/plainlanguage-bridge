@@ -107,7 +107,20 @@ export function splitSentences(text) {
 // ---------- critical tokens ----------
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const URL_RE = /\b(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:org|com|net|edu|gov|us|info)(?:\/[^\s"')]*)?/gi;
+const URL_RE = /\b(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}(?:\/[^\s"'<>)]*)?/gi;
+const CURRENCY_RE = /\$\s?\d[\d,]*(?:\.\d{1,2})?/g;
+
+function normalizeUrl(value) {
+  return String(value || '').toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/[.,;:!?\]\}]+$/g, '')
+    .replace(/\/+$/g, '');
+}
+
+function normalizeAmount(value) {
+  return String(value || '').replace(/\s/g, '').replace(/,/g, '').toLowerCase();
+}
 
 function monthIndexOf(word) {
   const w = stripAccents(word.toLowerCase());
@@ -126,16 +139,20 @@ function weekdayIndexOf(word) {
   return WEEKDAYS_ES.indexOf(w);
 }
 
-// Tokens a claim may not invent: digit runs, month names, weekday names, emails, web addresses.
+// Tokens a claim may not invent: digit runs, complete currency amounts, month names, weekday
+// names, exact emails, and exact web addresses including their paths.
 export function extractCriticalTokens(text) {
-  const tokens = { numbers: [], months: [], weekdays: [], emails: [], urls: [] };
+  const tokens = { numbers: [], months: [], weekdays: [], emails: [], urls: [], amounts: [] };
   if (typeof text !== 'string' || !text) return tokens;
   const emails = text.match(EMAIL_RE) || [];
   tokens.emails = [...new Set(emails.map((e) => e.toLowerCase()))];
   const withoutEmails = text.replace(EMAIL_RE, ' ');
   const urls = withoutEmails.match(URL_RE) || [];
-  tokens.urls = [...new Set(urls.map((u) => u.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/.]+$/, '')))];
-  const plain = withoutEmails.replace(URL_RE, ' ').replace(/\[REDACTED_[A-Z]+\]/g, ' ');
+  tokens.urls = [...new Set(urls.map(normalizeUrl))];
+  const withoutUrls = withoutEmails.replace(URL_RE, ' ');
+  const amounts = withoutUrls.match(CURRENCY_RE) || [];
+  tokens.amounts = [...new Set(amounts.map(normalizeAmount))];
+  const plain = withoutUrls.replace(CURRENCY_RE, ' ').replace(/\[REDACTED_[A-Z]+\]/g, ' ');
   const nums = plain.match(/\d+/g) || [];
   tokens.numbers = [...new Set(nums.map((d) => String(Number.parseInt(d, 10))))];
   const words = stripAccents(plain).toLowerCase().match(/[a-z]+/g) || [];
@@ -175,8 +192,20 @@ function sourceProfile(text) {
     months,
     weekdays,
     emails: new Set(t.emails),
-    urls: t.urls,
+    urls: new Set(t.urls),
+    amounts: new Set(t.amounts),
+    fullDates: extractFullDateKeys(text),
     low
+  };
+}
+
+function emailContext(text, email) {
+  const low = stripAccents(String(text).toLowerCase());
+  const at = low.indexOf(String(email).toLowerCase());
+  const before = at >= 0 ? low.slice(Math.max(0, at - 140), at) : low;
+  return {
+    submission: /\b(submit|send|return|deliver|mail|email|application|apply|register|registration|turn in|sign up|entregar|enviar|envie|solicitud|registro)\b/.test(before),
+    inquiry: /\b(question|questions|help|info|information|contact|pregunta|preguntas|ayuda)\b/.test(before)
   };
 }
 
@@ -211,12 +240,45 @@ export function extractDatePairs(text) {
   return pairs;
 }
 
+const FULL_PAIR_EN = new RegExp(String.raw`\b${MONTH_WORD}\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s+(\d{4})\b`, 'g');
+const FULL_PAIR_ES = new RegExp(String.raw`\b(\d{1,2})\s+de\s+${MONTH_WORD}\s+de\s+(\d{4})\b`, 'g');
+const FULL_PAIR_NUM = /\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/g;
+
+function fullYear(y) {
+  const n = Number(y);
+  return n < 100 ? 2000 + n : n;
+}
+
+// Complete month, day and year triples. A year may not be borrowed from elsewhere in the passage.
+export function extractFullDateKeys(text) {
+  const out = new Set();
+  if (typeof text !== 'string') return out;
+  const low = stripAccents(text.toLowerCase());
+  const add = (mo, day, year) => {
+    if (mo >= 0 && mo <= 11 && day >= 1 && day <= 31) out.add(`${fullYear(year)}-${mo + 1}-${day}`);
+  };
+  for (const m of low.matchAll(FULL_PAIR_EN)) add(monthOfWord(m[1]), Number(m[2]), m[3]);
+  for (const m of low.matchAll(FULL_PAIR_ES)) add(monthOfWord(m[2]), Number(m[1]), m[3]);
+  for (const m of low.matchAll(FULL_PAIR_NUM)) add(Number(m[1]) - 1, Number(m[2]), m[3]);
+  return out;
+}
+
 // Returns the first claim token missing from the cited source text, or null when all are present.
 export function findUnsupportedToken(claimText, citedText) {
   const claim = extractCriticalTokens(claimText);
   const src = sourceProfile(citedText);
-  for (const e of claim.emails) if (!src.emails.has(e)) return { kind: 'email', value: e };
-  for (const u of claim.urls) if (!src.urls.some((x) => x === u || x.startsWith(u) || u.startsWith(x))) return { kind: 'url', value: u };
+  for (const a of claim.amounts) if (!src.amounts.has(a)) return { kind: 'amount', value: a };
+  for (const e of claim.emails) {
+    if (!src.emails.has(e)) return { kind: 'email', value: e };
+    const claimUse = emailContext(claimText, e);
+    const sourceUse = emailContext(citedText, e);
+    if (claimUse.submission && !sourceUse.submission) return { kind: 'email-context', value: e };
+  }
+  for (const u of claim.urls) if (!src.urls.has(u)) return { kind: 'url', value: u };
+  const srcFullDates = src.fullDates;
+  for (const key of extractFullDateKeys(claimText)) {
+    if (!srcFullDates.has(key)) return { kind: 'date', value: key };
+  }
   for (const n of claim.numbers) if (!src.numbers.has(n)) return { kind: 'number', value: n };
   for (const m of claim.months) if (!src.months.has(m)) return { kind: 'month', value: MONTHS_EN[m] };
   for (const d of claim.weekdays) if (!src.weekdays.has(d)) return { kind: 'weekday', value: WEEKDAYS_EN[d] };
@@ -228,6 +290,53 @@ export function findUnsupportedToken(claimText, citedText) {
     }
   }
   return null;
+}
+
+// ---------- negation and prohibition polarity ----------
+
+const ACTION_WORDS = new Set(['bring', 'turn', 'submit', 'return', 'sign', 'complete', 'fill', 'pick', 'register', 'apply', 'attend', 'call', 'email',
+  'visit', 'review', 'discuss', 'check', 'ensure', 'provide', 'include', 'prepare', 'contact', 'send', 'show', 'deliver', 'read', 'keep', 'drive', 'use',
+  'wear', 'pay', 'carry', 'open', 'close', 'enter', 'leave', 'report', 'print', 'upload', 'arrive', 'take', 'make', 'receive', 'accept',
+  'traiga', 'traer', 'llevar', 'lleve', 'entregar', 'entregue', 'firmar', 'firme', 'enviar', 'envie', 'asistir', 'registrar', 'registrese', 'inscribirse']);
+const NEGATIVE_STATE = new Set(['prohibited', 'forbidden', 'prohibido', 'prohibida', 'prohibidos', 'prohibidas']);
+const POSITIVE_STATE = new Set(['allowed', 'permitted', 'required', 'needed', 'necessary', 'permitido', 'permitida', 'requerido', 'requerida', 'obligatorio', 'obligatoria']);
+
+function wordsOf(text) {
+  return stripAccents(String(text || '').toLowerCase()).match(/[a-z]+(?:'[a-z]+)?/g) || [];
+}
+
+function negatedBefore(words, index) {
+  const prev = words.slice(Math.max(0, index - 6), index);
+  const tail = prev.join(' ');
+  if (!tail) return false;
+  if (/\bnot(?:\s+[a-z]+){0,4}$/.test(tail)) return true;
+  if (/(?:don't|dont|never|cannot|can't)(?:\s+[a-z]+){0,3}$/.test(tail)) return true;
+  if (/(?:^|\s)no(?:\s+[a-z]+){0,1}$/.test(tail)) return true;
+  return prev.lastIndexOf('avoid') >= Math.max(0, prev.length - 4) || prev.lastIndexOf('evitar') >= Math.max(0, prev.length - 4);
+}
+
+export function instructionPolarity(text) {
+  const words = wordsOf(text);
+  const out = { positive: false, negative: false };
+  words.forEach((w, i) => {
+    if (ACTION_WORDS.has(w)) {
+      if (negatedBefore(words, i)) out.negative = true;
+      else out.positive = true;
+    }
+    if (NEGATIVE_STATE.has(w)) out.negative = true;
+    if (POSITIVE_STATE.has(w)) {
+      if (negatedBefore(words, i)) out.negative = true;
+      else out.positive = true;
+    }
+  });
+  return out;
+}
+
+export function polarityConflict(claimText, citedText) {
+  const claim = instructionPolarity(claimText);
+  const source = instructionPolarity(citedText);
+  return (source.negative && !source.positive && claim.positive && !claim.negative)
+    || (source.positive && !source.negative && claim.negative && !claim.positive);
 }
 
 // ---------- claim verification ----------
@@ -258,20 +367,24 @@ export function verifyClaim(claim, sentences) {
   if (qp) return { ok: false, reason: qp };
   const nq = normalizeForMatch(claim.quote);
   let idx = toIndex(claim.source);
+  // Missing, malformed and nonexistent citations are invalid before any quote repair is attempted.
+  // Only a real in-range sentence number can be re-anchored when its quote belongs elsewhere.
+  if (!Number.isInteger(idx)) return { ok: false, reason: 'bad-source-index' };
+  let cited = sentences.find((s) => s.n === idx);
+  if (!cited) return { ok: false, reason: 'bad-source-index' };
   let corrected = false;
-  const cited = Number.isInteger(idx) ? sentences.find((s) => s.n === idx) : undefined;
-  if (!cited || !normalizeForMatch(cited.text).includes(nq)) {
+  if (!normalizeForMatch(cited.text).includes(nq)) {
     const hits = sentences.filter((s) => normalizeForMatch(s.text).includes(nq));
-    if (hits.length !== 1) {
-      return { ok: false, reason: cited || !Number.isInteger(idx) ? (Number.isInteger(idx) && !cited ? 'bad-source-index' : 'quote-not-in-source') : 'bad-source-index' };
-    }
-    corrected = Number.isInteger(idx);
+    if (hits.length !== 1) return { ok: false, reason: 'quote-not-in-source' };
+    corrected = true;
     idx = hits[0].n;
+    cited = hits[0];
   }
-  const sentence = sentences.find((s) => s.n === idx);
+  const sentence = cited;
   const extra = typeof claim.date === 'string' ? ` ${claim.date}` : '';
   const missing = findUnsupportedToken(text + extra, sentence.text);
   if (missing) return { ok: false, reason: 'token-not-in-source', token: missing, source: idx };
+  if (polarityConflict(text, sentence.text)) return { ok: false, reason: 'polarity-conflict', source: idx };
   return { ok: true, source: idx, corrected };
 }
 
@@ -290,8 +403,10 @@ export function verifySummaryLine(line, sentences) {
     if (!s) return { ok: false, reason: 'bad-source-index' };
     cited.push(s);
   }
-  const missing = findUnsupportedToken(text, cited.map((s) => s.text).join(' '));
+  const sourceText = cited.map((s) => s.text).join(' ');
+  const missing = findUnsupportedToken(text, sourceText);
   if (missing) return { ok: false, reason: 'token-not-in-source', token: missing, sources: idxs };
+  if (polarityConflict(text, sourceText)) return { ok: false, reason: 'polarity-conflict', sources: idxs };
   return { ok: true, sources: idxs.sort((a, b) => a - b) };
 }
 
@@ -319,5 +434,5 @@ export function verifyAnalysis(analysis, sentences) {
 }
 
 export const GROUNDING_REASONS = [
-  'malformed', 'empty-text', 'quote-missing', 'quote-too-short', 'quote-not-in-source', 'bad-source-index', 'no-source', 'token-not-in-source'
+  'malformed', 'empty-text', 'quote-missing', 'quote-too-short', 'quote-not-in-source', 'bad-source-index', 'no-source', 'token-not-in-source', 'polarity-conflict'
 ];

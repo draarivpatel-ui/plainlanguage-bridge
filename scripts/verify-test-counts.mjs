@@ -7,15 +7,16 @@ import { spawn } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runSelfTests } from '../js/selftest.mjs';
+import { parseFinalTapSummary } from './tap-summary.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const LABELS = ['ai-adapter', 'baseline', 'grounding', 'hygiene', 'i18n', 'pii-guard', 'samples', 'selftest'];
 const TAP_LABELS = ['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo'];
 
 function tapCount(output, label, file) {
-  const value = Number(output.match(new RegExp(`^# ${label} (\\d+)$`, 'm'))?.[1] ?? NaN);
-  if (!Number.isInteger(value) || value < 0) throw new Error(`${file}: TAP summary has no integer "# ${label}" line`);
-  return value;
+  const summary = parseFinalTapSummary(output);
+  if (!summary) throw new Error(`${file}: no single final TAP summary block`);
+  return summary[label];
 }
 
 function runSuite(file) {
