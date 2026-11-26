@@ -50,8 +50,20 @@ function windowAround(text, start, end, radius = 90) {
   return text.slice(s, start) + ' ' + text.slice(end, e);
 }
 
+const FORM_FIELD = /^\s*(?:[A-Za-z]+\s+){0,2}(?:phone|telephone|cell|mobile|email|e-mail|address|contact)(?:\s+(?:number|no\.?))?\s*:/i;
+const OFFICE_WORDS = /\b(office|desk|clinic|library|department|district|center|centre|services|counsel\w*|nurse|registrar|hotline|helpline)\b/i;
+
+function lineOf(text, start) {
+  const s = text.lastIndexOf('\n', start - 1) + 1;
+  const e = text.indexOf('\n', start);
+  return text.slice(s, e === -1 ? text.length : e);
+}
+
 function classify(text, type, start, end, value) {
   if (type === 'dob' || type === 'id' || type === 'name') return 'personal';
+  const line = lineOf(text, start);
+  // A filled-in form field ("Contact phone: ...") is personal unless the line names an office.
+  if (FORM_FIELD.test(line) && !OFFICE_WORDS.test(line)) return 'personal';
   const ctx = windowAround(text, start, end);
   if (PERSONAL_CONTEXT.test(ctx)) return 'personal';
   if (type === 'email') {

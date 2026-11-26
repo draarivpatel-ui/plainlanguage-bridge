@@ -77,7 +77,9 @@ test('no external URLs in page files', () => {
 
 test('no imports from outside the repo or from packages', () => {
   for (const f of JS) {
-    for (const m of read(f).matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) assert.ok(m[1].startsWith('./'), `${rel(f)} imports ${m[1]}`);
+    const specs = [...read(f).matchAll(/^\s*(?:import|export)\b[^;]*?\bfrom\s+['"]([^'"]+)['"]/gm)].map((m) => m[1]);
+    assert.ok(specs.length > 0 || !/^\s*import\b/m.test(read(f)), `${rel(f)} import scan found nothing`);
+    for (const spec of specs) assert.ok(spec.startsWith('./'), `${rel(f)} imports ${spec}`);
   }
 });
 

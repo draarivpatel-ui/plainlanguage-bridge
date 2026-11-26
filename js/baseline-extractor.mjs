@@ -71,16 +71,16 @@ const GLOSSARY = [
 ];
 
 const TOPICS = [
-  { key: 'immunization', re: /immuniz|vaccin/gi, en: 'school vaccine (immunization) requirements', es: 'los requisitos de vacunas (inmunizaciones) escolares' },
-  { key: 'transport', re: /\bbus(?:es)?\b|transportation|delayed start/gi, en: 'a change to the school bus and start times', es: 'un cambio en los autobuses y el horario de entrada' },
-  { key: 'meals', re: /\bmeals?\b|nutrition/gi, en: 'help paying for school meals', es: 'ayuda para pagar las comidas escolares' },
-  { key: 'workshop', re: /workshop|coding/gi, en: 'a teen workshop that needs registration', es: 'un taller para adolescentes que requiere inscripción' },
-  { key: 'sciencefair', re: /science fair/gi, en: 'science fair safety rules and forms', es: 'las reglas de seguridad y formularios de la feria de ciencias' },
-  { key: 'courses', re: /course selection|course catalog|course request/gi, en: 'choosing classes for next school year', es: 'la selección de clases para el próximo año escolar' },
-  { key: 'flood', re: /flood|sandbag/gi, en: 'getting ready for flooding', es: 'cómo prepararse para inundaciones' },
+  { key: 'immunization', re: /immuniz|vaccin/gi, en: 'vaccines (immunizations)', es: 'vacunas (inmunizaciones)' },
+  { key: 'transport', re: /\bbus(?:es)?\b|transportation|delayed start/gi, en: 'school buses and schedules', es: 'autobuses escolares y horarios' },
+  { key: 'meals', re: /\bmeals?\b|nutrition/gi, en: 'school meals', es: 'comidas escolares' },
+  { key: 'workshop', re: /workshop|coding/gi, en: 'a workshop', es: 'un taller' },
+  { key: 'sciencefair', re: /science fair/gi, en: 'the science fair', es: 'la feria de ciencias' },
+  { key: 'courses', re: /course selection|course catalog|course request/gi, en: 'choosing courses', es: 'la selección de cursos' },
+  { key: 'flood', re: /flood|sandbag/gi, en: 'flooding', es: 'inundaciones' },
   { key: 'enrollment', re: /enroll/gi, en: 'school enrollment', es: 'la inscripción escolar' }
 ];
-const GENERIC_TOPIC = { key: 'general', en: 'a public notice', es: 'un aviso público' };
+const GENERIC_TOPIC = { key: 'general' };
 
 function monthIndex(name) {
   const n = name.toLowerCase().replace('.', '');
@@ -243,10 +243,11 @@ export function extractBaseline(text, lang = 'en', sentences = splitSentences(te
 
   const topic = detectTopic(text);
   const summary = [];
-  if (sentences.length) {
-    const topicSentence = topic.re ? sentences.find((s) => { topic.re.lastIndex = 0; return topic.re.test(s.text); }) : sentences[0];
-    if (topic.re) topic.re.lastIndex = 0;
-    summary.push({ text: es ? `Este aviso trata de ${topic.es}.` : `This notice is about ${topic.en}.`, sources: [(topicSentence || sentences[0]).n] });
+  // The topic line only names a subject the cited sentence literally mentions; no topic, no line.
+  if (sentences.length && topic.re) {
+    const topicSentence = sentences.find((s) => { topic.re.lastIndex = 0; return topic.re.test(s.text); });
+    topic.re.lastIndex = 0;
+    if (topicSentence) summary.push({ text: es ? `Este aviso habla de ${topic.es}.` : `This notice talks about ${topic.en}.`, sources: [topicSentence.n] });
   }
   const firstDeadline = entries.find((e) => e.deadline) || null;
   if (es && firstDeadline) {

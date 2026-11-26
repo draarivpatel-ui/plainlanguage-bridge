@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   splitSentences, normalizeForMatch, extractCriticalTokens, findUnsupportedToken,
-  verifyClaim, verifySummaryLine, verifyAnalysis, GROUNDING_REASONS
+  verifyClaim, verifySummaryLine, verifyAnalysis, GROUNDING_REASONS, extractDatePairs
 } from '../js/grounding.mjs';
 
 const NOTICE = `Families must return the signed consent form to the nurse by Friday, March 14.
@@ -202,4 +202,25 @@ test('every quarantine reason is a known code', () => {
     const r = verifyClaim(b, S);
     assert.ok(GROUNDING_REASONS.includes(r.reason), r.reason);
   }
+});
+
+const CLINIC = 'The district will hold a free immunization clinic for students in grades 6 through 12 on Wednesday, August 4, from 8:00 a.m. to 1:00 p.m.';
+
+test('a recombined date is caught even when its month and number both appear', () => {
+  assert.deepEqual(findUnsupportedToken('The clinic is on August 12.', CLINIC), { kind: 'date', value: 'august 12' });
+});
+
+test('the real date pair passes in English, Spanish and numeric form', () => {
+  assert.equal(findUnsupportedToken('The clinic is on Wednesday, August 4.', CLINIC), null);
+  assert.equal(findUnsupportedToken('Mi\u00e9rcoles 4 de agosto', CLINIC), null);
+  assert.equal(findUnsupportedToken('Due 8/4', CLINIC), null);
+  assert.equal(findUnsupportedToken('Due Aug. 4', CLINIC), null);
+});
+
+test('a recombined Spanish date is caught', () => {
+  assert.equal(findUnsupportedToken('El 12 de agosto', CLINIC).kind, 'date');
+});
+
+test('extractDatePairs reads every supported form', () => {
+  assert.deepEqual([...extractDatePairs('March 3, 4 de abril, 5/6 and Sept 9')].sort(), ['2-3', '3-4', '4-6', '8-9'].sort());
 });

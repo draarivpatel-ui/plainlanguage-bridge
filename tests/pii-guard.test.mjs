@@ -151,3 +151,13 @@ test('a 200 KB run of near-addresses scans in bounded time', () => {
   scanPII(hostile);
   assert.ok(performance.now() - t0 < 1500);
 });
+
+test('a filled-in form field is personal even with the word contact', () => {
+  assert.equal(one('Contact phone: 555-555-0199').context, 'personal');
+  assert.equal(one('Email: casey.x@example.org').context, 'personal');
+  assert.equal(one('Address: 22 Birch Court').context, 'personal');
+});
+
+test('a form-style line that names an office stays public', () => {
+  assert.equal(one('Front office phone: 555-555-0100').context, 'public');
+});

@@ -180,6 +180,37 @@ function sourceProfile(text) {
   };
 }
 
+// Month and day pairs, so "August 12" cannot borrow its 12 out of "grades 6 through 12" and the
+// month from "August 4". Reads "August 4", "Aug. 4", "4 de agosto" and "8/4".
+const MONTH_WORD = '(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)';
+const PAIR_EN = new RegExp(String.raw`\b${MONTH_WORD}\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b`, 'g');
+const PAIR_ES = new RegExp(String.raw`\b(\d{1,2})\s+de\s+${MONTH_WORD}\b`, 'g');
+const PAIR_NUM = /\b(\d{1,2})\/(\d{1,2})(?:\/\d{2,4})?\b/g;
+
+function monthOfWord(word) {
+  const w = word.toLowerCase();
+  const full = monthIndexOf(w);
+  if (full >= 0) return full;
+  if (w === 'sept') return 8;
+  return MONTH_ABBR.indexOf(w.slice(0, 3));
+}
+
+export function extractDatePairs(text) {
+  const pairs = new Set();
+  if (typeof text !== 'string') return pairs;
+  const low = stripAccents(text.toLowerCase());
+  for (const m of low.matchAll(PAIR_EN)) {
+    pairs.add(`${monthOfWord(m[1])}-${Number(m[2])}`);
+  }
+  for (const m of low.matchAll(PAIR_ES)) pairs.add(`${monthOfWord(m[2])}-${Number(m[1])}`);
+  for (const m of low.matchAll(PAIR_NUM)) {
+    const mo = Number(m[1]);
+    const d = Number(m[2]);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) pairs.add(`${mo - 1}-${d}`);
+  }
+  return pairs;
+}
+
 // Returns the first claim token missing from the cited source text, or null when all are present.
 export function findUnsupportedToken(claimText, citedText) {
   const claim = extractCriticalTokens(claimText);
@@ -189,6 +220,13 @@ export function findUnsupportedToken(claimText, citedText) {
   for (const n of claim.numbers) if (!src.numbers.has(n)) return { kind: 'number', value: n };
   for (const m of claim.months) if (!src.months.has(m)) return { kind: 'month', value: MONTHS_EN[m] };
   for (const d of claim.weekdays) if (!src.weekdays.has(d)) return { kind: 'weekday', value: WEEKDAYS_EN[d] };
+  const srcPairs = extractDatePairs(citedText);
+  for (const pair of extractDatePairs(claimText)) {
+    if (!srcPairs.has(pair)) {
+      const [mo, day] = pair.split('-').map(Number);
+      return { kind: 'date', value: `${MONTHS_EN[mo]} ${day}` };
+    }
+  }
   return null;
 }
 

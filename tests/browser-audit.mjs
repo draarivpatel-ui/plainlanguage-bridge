@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from '../scripts/serve.mjs';
 import { SAMPLES } from '../js/samples.mjs';
 import { STRINGS } from '../js/i18n.mjs';
+import { splitSentences } from '../js/grounding.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -117,6 +118,55 @@ class CDP {
     if (r.exceptionDetails) throw new Error(`eval failed: ${r.exceptionDetails.text} ${r.exceptionDetails.exception?.description || ''}`.slice(0, 600));
     return r.result.value;
   }
+}
+
+// Saved only to the temp folder (and --artifacts-dir), never to tracked evidence: these show a mocked model.
+function saveTempOnly(name, buf) {
+  fs.writeFileSync(path.join(tmpArtifacts, name), buf);
+  if (extraDir) {
+    fs.mkdirSync(extraDir, { recursive: true });
+    fs.writeFileSync(path.join(extraDir, name), buf);
+  }
+}
+
+// A fake Chrome Prompt API for the browser check. It returns one set of grounded claims plus invented
+// ones, so the real page must show the AI badge and quarantine the inventions. Clearly a mock.
+function fakeLanguageModelScript() {
+  const sample = SAMPLES.find((x) => x.id === 'immunization-clinic-consent');
+  const S = splitSentences(sample.text);
+  const n = (frag) => S.find((x) => x.text.includes(frag)).n;
+  const good = {
+    summary: [
+      { text: 'A free vaccine clinic is on Wednesday, August 4.', sources: [n('free immunization clinic')] },
+      { text: 'The clinic is on August 12.', sources: [n('free immunization clinic')] }
+    ],
+    actions: [
+      { text: 'Sign the consent form.', source: n('must sign the vaccine'), quote: 'must sign the vaccine consent form' },
+      { text: 'Pay the $15 fee at the door.', source: n('no cost'), quote: 'pay the fee at the door' }
+    ],
+    deadlines: [{ text: 'Return the form by Friday, July 30.', date: 'July 30', source: n('July 30'), quote: 'Return the signed consent form to the school nurse by Friday, July 30' }],
+    documents: [],
+    contacts: [{ text: 'Text 555-555-0999 for help.', source: n('0168'), quote: "call the school nurse's office" }],
+    notes: ['The notice does not say what happens if the clinic is full.']
+  };
+  return `(() => {
+    const GOOD = ${JSON.stringify(JSON.stringify(good))};
+    window.LanguageModel = {
+      availability: async () => 'available',
+      create: async () => ({
+        prompt: async () => (window.__fakeLM === 'malformed' ? '{"summary": [ {"text": "unfinished' : GOOD),
+        destroy() {}
+      })
+    };
+  })();`;
+}
+
+function stressNotice() {
+  const lines = ['Example District Spring Activities Packet', ''];
+  for (let i = 1; i <= 14; i += 1) {
+    lines.push(`Please return the signed field trip permission form and the emergency medical information card for activity ${i} to the main office by Friday, March ${i + 1}, 2027, or call the front office at 555-555-01${10 + i} if you need help completing the long application packet.`);
+  }
+  return lines.join('\n');
 }
 
 function pdfPages(buf) {
@@ -229,13 +279,15 @@ async function main() {
       await click('#load-sample');
       await sleep(250);
     };
+    // Waits for the page's own completion counter, so a slow run can never be read half-rendered.
     const analyze = async () => {
+      const before = Number(await cdp.eval(`document.documentElement.dataset.runs || 0`));
       await click('#analyze-btn');
-      for (let i = 0; i < 50; i += 1) {
-        if (await cdp.eval(`!document.getElementById('analyze-btn').disabled`)) break;
-        await sleep(100);
+      for (let i = 0; i < 200; i += 1) {
+        if (Number(await cdp.eval(`document.documentElement.dataset.runs || 0`)) > before) break;
+        await sleep(50);
       }
-      await sleep(150);
+      await sleep(80);
     };
     const setLang = async (lang) => { await click(`#lang-${lang}`); await sleep(300); };
     const overflow = () => cdp.eval('document.documentElement.scrollWidth - document.documentElement.clientWidth');
@@ -380,7 +432,7 @@ async function main() {
     await click('#clear-input');
     await typeInto('#notice-input', 'Please bring the <img src=x onerror="window.__pwned=1"> form by Friday, March 5. <script>window.__pwned=2</script> Call the office at 555-555-0100.');
     await analyze();
-    const xss = await cdp.eval(`({ pwned: window.__pwned === undefined, imgs: document.querySelectorAll('#app img, #print-sheet img').length, scripts: document.querySelectorAll('#app script, #print-sheet script').length, shown: document.getElementById('source-list').textContent.includes('<img') })`);
+    const xss = await cdp.eval(`({ pwned: window.__pwned === undefined, imgs: document.querySelectorAll('#app img, #print-sheet img').length, scripts: document.querySelectorAll('#app script, #print-sheet script').length, shown: document.getElementById('source-list').textContent.includes('<img'), err: document.getElementById('input-error').textContent, badge: Boolean(document.getElementById('mode-badge')), val: document.getElementById('notice-input').value.slice(0, 40) })`);
     check('pasted markup is shown as text and never runs', xss.pwned && xss.imgs === 0 && xss.scripts === 0 && xss.shown, JSON.stringify(xss));
 
     // Local model address must be loopback: a remote host is refused before any request.
@@ -403,6 +455,59 @@ async function main() {
     check('prefers-reduced-motion is honoured', await cdp.eval(`matchMedia('(prefers-reduced-motion: reduce)').matches && getComputedStyle(document.querySelector('.btn')).transitionDuration === '0s'`));
     await cdp.send('Emulation.setEmulatedMedia', { features: [] });
     check('no horizontal overflow at 1440 px', (await overflow()) <= 0, `${await overflow()} px`);
+
+    // ---------- stress notice at every print cap ----------
+    await click('#clear-input');
+    await typeInto('#notice-input', stressNotice());
+    for (const lang of ['en', 'es']) {
+      await setLang(lang);
+      await analyze();
+      const caps = await cdp.eval(`document.querySelectorAll('#print-sheet .p-more').length`);
+      await cdp.eval(`window.dispatchEvent(new Event('beforeprint')); true`);
+      const pdf = await cdp.send('Page.printToPDF', { paperWidth: 8.5, paperHeight: 11, preferCSSPageSize: true, printBackground: true });
+      const pages = pdfPages(Buffer.from(pdf.data, 'base64'));
+      check(`stress notice hits the print caps and still prints to 1 page (${lang})`, caps >= 3 && pages === 1, `${pages} pages, ${caps} capped lists`);
+    }
+    await setLang('en');
+
+    // ---------- mocked on-device model (Chrome Prompt API stand-in, not a real model) ----------
+    const { identifier: fakeId } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: fakeLanguageModelScript() });
+    await load();
+    check('[mocked model] on-device option is enabled when LanguageModel reports available', !(await cdp.eval(`document.getElementById('mode-browser').disabled`)) && (await text('#browser-status')) === STRINGS.en['browser.available']);
+    await click('#mode-browser');
+    await pickSample('immunization-clinic-consent');
+    await analyze();
+    const ai = await cdp.eval(`(() => ({
+      mode: document.getElementById('mode-badge')?.dataset.mode,
+      cls: document.getElementById('mode-badge')?.className,
+      badge: document.getElementById('mode-badge')?.textContent,
+      unverified: document.querySelectorAll('#unverified-panel li').length,
+      verifiedText: [...document.querySelectorAll('#results-body .out-block:not(.block-missing)')].map((e) => e.textContent).join(' '),
+      quarantine: document.getElementById('unverified-panel')?.textContent || '',
+      notes: document.querySelector('.notes')?.textContent || '',
+      body: document.getElementById('results-body').textContent
+    }))()`);
+    check('[mocked model] result is labelled as on-device browser AI, not the baseline', ai.mode === 'browser' && /is-ai/.test(ai.cls) && ai.badge.includes(STRINGS.en['engine.browser']), ai.badge);
+    check('[mocked model] the model name is disclosed', ai.body.includes('Model: Chrome built-in model'));
+    check('[mocked model] three invented claims are quarantined under the exact heading', ai.unverified === 3 && ai.quarantine.includes(STRINGS.en['unverified.heading']), `${ai.unverified} quarantined`);
+    check('[mocked model] invented date, fee and phone never appear as verified facts', !/August 12|\$15|0999/.test(ai.verifiedText) && /August 12/.test(ai.quarantine) && /0999/.test(ai.quarantine));
+    check('[mocked model] each quarantined claim shows its reason', ai.quarantine.includes(STRINGS.en['reason.quote-not-in-source']) && ai.quarantine.includes('which the cited sentence does not say'));
+    check('[mocked model] grounded model claims are shown with citations', /Sign the consent form/.test(ai.verifiedText) && /July 30/.test(ai.verifiedText));
+    check('[mocked model] model notes are labelled as not checked facts', ai.notes.includes(STRINGS.en['notes.heading']));
+    await cdp.eval(`window.dispatchEvent(new Event('beforeprint')); true`);
+    const aiPrint = await cdp.eval(`document.getElementById('print-sheet').textContent`);
+    check('[mocked model] print sheet discloses the AI engine and the unverified claims', aiPrint.includes(STRINGS.en['engine.browser']) && aiPrint.includes(STRINGS.en['unverified.heading']));
+    const aiPdf = await cdp.send('Page.printToPDF', { paperWidth: 8.5, paperHeight: 11, preferCSSPageSize: true, printBackground: true });
+    check('[mocked model] print with quarantined claims is 1 page', pdfPages(Buffer.from(aiPdf.data, 'base64')) === 1);
+    await cdp.eval(`document.getElementById('results').scrollIntoView(); true`);
+    { const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' }); saveTempOnly('mocked-model-quarantine.png', Buffer.from(data, 'base64')); }
+    await setLang('es');
+    check('[mocked model] switching language marks the model result as stale instead of relabelling it', (await text('#results-body')).includes(STRINGS.es['results.stale'].replace('{lang}', 'inglés')) && (await cdp.eval(`document.getElementById('mode-badge').dataset.mode`)) === 'browser');
+    await setLang('en');
+    await cdp.eval(`window.__fakeLM = 'malformed'; true`);
+    await analyze();
+    check('[mocked model] malformed model output shows an error and no result at all', (await text('#input-error')) === STRINGS.en['error.malformed-output'] && !(await cdp.eval(`Boolean(document.getElementById('mode-badge'))`)));
+    await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: fakeId });
 
     // ---------- mobile ----------
     await viewport(390, 844, true);

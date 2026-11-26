@@ -347,10 +347,10 @@ test('result counts match the verified lists', async () => {
   assert.equal(r.counts.unverified, r.unverified.length);
 });
 
-test('English results carry two reading grades, Spanish carries the source grade only', async () => {
-  const en = await analyzeNotice(NOTICE, { lang: 'en' });
-  const es = await analyzeNotice(NOTICE, { lang: 'es' });
-  assert.equal(typeof en.grade.source, 'number');
-  assert.equal(typeof en.grade.summary, 'number');
-  assert.equal(es.grade.summary, null);
+test('results carry only the source reading grade, not a non-comparable summary grade', async () => {
+  for (const lang of ['en', 'es']) {
+    const r = await analyzeNotice(NOTICE, { lang });
+    assert.equal(typeof r.grade.source, 'number');
+    assert.deepEqual(Object.keys(r.grade), ['source']);
+  }
 });

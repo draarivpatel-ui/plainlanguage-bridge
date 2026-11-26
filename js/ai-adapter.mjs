@@ -272,7 +272,6 @@ export async function analyzeNotice(text, opts = {}) {
   }
   const { verified, unverified } = verifyAnalysis(analysis, sentences);
   const missing = detectMissingInfo(text, sentences);
-  const summaryText = verified.summary.map((l) => l.text).join(' ');
   return {
     ok: true,
     mode: engine.mode,
@@ -284,7 +283,7 @@ export async function analyzeNotice(text, opts = {}) {
     unverified,
     missing,
     modelNotes: analysis.modelNotes || [],
-    grade: { source: readingGrade(text), summary: lang === 'en' ? readingGrade(summaryText) : null },
+    grade: { source: readingGrade(text) },
     counts: counts(verified, unverified, missing)
   };
 }

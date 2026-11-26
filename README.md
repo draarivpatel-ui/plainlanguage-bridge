@@ -13,7 +13,7 @@ Every item carries a `Source S#` badge. Clicking it highlights that sentence in 
 
 ## Run it
 
-No install, no build, no dependencies. Node 20 or newer.
+No install, no build, no dependencies. Node 20 or newer to serve the page and run the unit tests; Node 22 or newer for the browser audit, which uses the built-in `WebSocket`.
 
 ```
 node scripts/serve.mjs
@@ -37,9 +37,11 @@ A failed, unreachable or malformed model run shows an error and nothing else. Th
 
 ## Safeguards
 
-**Personal details gate** (`js/pii-guard.mjs`). Before any analysis the page scans for emails, phone numbers, dates of birth (only with birth context, so deadlines are not flagged), student, account and case IDs, street addresses, and labelled names. Each finding is listed with a masked preview. Personal ones are pre-checked; office phones, help-desk emails and public pickup addresses are left unchecked because the reader needs them. `Redact Detected Personal Details` replaces checked items with `[REDACTED_EMAIL]`, `[REDACTED_PHONE]`, `[REDACTED_ID]`, `[REDACTED_ADDRESS]`, `[REDACTED_DOB]` or `[REDACTED_NAME]`. Analysis is blocked while any checked item remains, and the model engines also refuse text that still holds personal details. The redacted text is the one string that is displayed, numbered, sent and verified.
+**Personal details gate** (`js/pii-guard.mjs`). Before any analysis the page scans for emails, phone numbers, dates of birth (only with birth context, so deadlines are not flagged), student, account and case IDs, street addresses, and labelled names. Each finding is listed with a masked preview. Personal ones are pre-checked; office phones, help-desk emails and public pickup addresses are left unchecked because the reader needs them. `Redact Detected Personal Details` replaces checked items with `[REDACTED_EMAIL]`, `[REDACTED_PHONE]`, `[REDACTED_ID]`, `[REDACTED_ADDRESS]`, `[REDACTED_DOB]` or `[REDACTED_NAME]`. Analysis is blocked while any checked item remains, and the model engines also refuse text that still holds unreviewed personal details. A reader who deliberately unchecks a detail they judge to be public can still send it to a local model; that choice is theirs. The redacted text is the one string that is displayed, numbered, sent and verified.
 
-**Grounding verifier** (`js/grounding.mjs`). Model output and baseline output go through the same check. Every action, deadline, document and contact must cite a sentence number and quote at least 3 words that appear in that sentence. Every number, month, weekday, email and web address in the claim must also appear in the cited sentence (Spanish month and weekday names map to English ones). A claim that fails is moved to `Unverified / Cannot Verify From Source` with its reason and is never shown as fact. A correct quote cited to the wrong sentence is re-anchored and marked as corrected.
+**Grounding verifier** (`js/grounding.mjs`). Model output and baseline output go through the same check. Every action, deadline, document and contact must cite a sentence number and quote at least 3 words that appear in that sentence. Every number, month, weekday, email and web address in the claim must also appear in the cited sentence, and every month and day pair must match a date in that sentence, so "August 12" cannot be assembled from "grades 6 through 12" and "August 4" (Spanish month and weekday names map to English ones). A claim that fails is moved to `Unverified / Cannot Verify From Source` with its reason and is never shown as fact. A correct quote cited to the wrong sentence is re-anchored and marked as corrected.
+
+**What the verifier does not do.** It checks quotes and critical tokens, not meaning. A model sentence that quotes the notice correctly but draws a wrong conclusion from it can pass. Summary lines must cite real sentences and pass the token check, but they do not need a quote. The baseline's topic line only names a subject that the cited sentence literally mentions, and is left out when no topic is found.
 
 **Missing information** rules run on the source notice in every mode, so a confident model summary cannot hide a missing deadline or contact.
 
@@ -59,17 +61,18 @@ node scripts/verify-test-counts.mjs
 node tests/browser-audit.mjs
 ```
 
-The unit suite has 291 tests: ai-adapter 69, baseline 25, grounding 36, hygiene 37, i18n 18, pii-guard 44, samples 59, selftest 3. The page self-test runs 8 checks.
+The unit suite has 299 tests: ai-adapter 69, baseline 27, grounding 40, hygiene 37, i18n 18, pii-guard 46, samples 59, selftest 3. The page self-test runs 8 checks.
 
 `scripts/verify-test-counts.mjs` runs each suite on its own with the TAP reporter and fails unless every suite reports pass equal to tests with zero fail, cancelled, skipped and todo, and the totals match the sentence above.
 
-`tests/browser-audit.mjs` runs 100 checks. It drives the real page in headless Chrome with real pointer and keyboard input: all 8 samples in English and Spanish, one-page print checks for all 16 combinations, the privacy gate, citation highlighting, the language switch, hostile markup, loopback refusal, reduced motion, keyboard focus, 44 px touch targets and overflow at 390 px. It fails on any console error, page exception, failed request or external request. Chrome runs with a new empty profile in a folder made with `mkdtemp`, and only that folder is removed. Screenshots and PDFs go to that temp folder unless `--update-artifacts` is passed, which refreshes `docs/evidence/`: desktop, mobile and privacy-gate screenshots in English and Spanish, and the one-page print PDFs `print-en.pdf` and `print-es.pdf`.
+`tests/browser-audit.mjs` runs 114 checks. It drives the real page in headless Chrome with real pointer and keyboard input: all 8 samples in English and Spanish, one-page print checks for all 16 combinations, the privacy gate, citation highlighting, the language switch, hostile markup, loopback refusal, a stress notice that hits every print cap in both languages, reduced motion, keyboard focus, 44 px touch targets and overflow at 390 px. It fails on any console error, page exception, failed request or external request. Twelve checks marked `[mocked model]` inject a stand-in `LanguageModel` that returns grounded claims plus invented ones, to prove in a real browser that the AI badge, model name, quarantine panel, model notes, stale-language notice, print disclosure and malformed-output error all work. Those checks exercise the page, not a real model, and their screenshot stays out of `docs/evidence/`. Chrome runs with a new empty profile in a folder made with `mkdtemp`, and only that folder is removed. Screenshots and PDFs go to that temp folder unless `--update-artifacts` is passed, which refreshes `docs/evidence/`: desktop, mobile and privacy-gate screenshots in English and Spanish, and the one-page print PDFs `print-en.pdf` and `print-es.pdf`.
 
 ## Honest limits
 
-- Automated tests exercise the on-device and Ollama paths with mocked runtimes. Headless Chrome has no built-in model, so the browser audit covers the baseline engine only.
+- The on-device and Ollama paths have only run against mocked runtimes (unit tests and the `[mocked model]` browser checks). They have not yet been run against a real model.
+- The baseline rules read English notices only.
 - The baseline is a set of rules. It finds structure well on notices like the samples, but it does not understand meaning and its plain-English rewrite only swaps a fixed list of formal phrases.
-- Reading-level numbers are Flesch-Kincaid estimates for English text, not a measure of understanding.
+- The reading-level number is a Flesch-Kincaid estimate of the original English notice, not a measure of understanding. No before and after comparison is claimed.
 - No user testing results, partnerships or outcome numbers are claimed here.
 
 ## License

@@ -117,7 +117,7 @@ test('every baseline item cites a quote that is its own source sentence', () => 
 
 test('Spanish baseline labels quotes as original text instead of translating', () => {
   const a = extractBaseline(SAMPLES[0].text, 'es');
-  assert.match(a.summary[0].text, /^Este aviso trata de /);
+  assert.match(a.summary[0].text, /^Este aviso habla de /);
   for (const act of a.actions) assert.match(act.text, /^[A-ZÁ-Ú][a-zá-ú ]+: «.+»$/);
   for (const doc of a.documents) assert.match(doc.text, /texto original/);
 });
@@ -163,4 +163,17 @@ test('syllable counter and grade behave sensibly', () => {
   assert.ok(countSyllables('immunization') >= 4);
   assert.equal(readingGrade('Too short'), null);
   assert.ok(readingGrade('The cat sat on the mat. The dog ran to the park.') < readingGrade('Pursuant to comprehensive immunization documentation requirements, administrative verification is mandatory.'));
+});
+
+test('the topic line names only a subject the cited sentence mentions', () => {
+  const trip = 'The 5th grade field trip is on Friday, May 7. A bus will leave at 8 a.m. Return the permission slip by May 3.';
+  const a = extractBaseline(trip, 'en');
+  const line = a.summary[0];
+  assert.equal(line.text, 'This notice talks about school buses and schedules.');
+  assert.match(splitSentences(trip).find((s) => s.n === line.sources[0]).text, /\bbus\b/);
+});
+
+test('no topic line when no topic is detected', () => {
+  const a = extractBaseline('Please bring a pencil to the meeting on March 3.', 'en');
+  assert.ok(!a.summary.some((l) => /talks about/.test(l.text)));
 });

@@ -8,8 +8,8 @@ import { analyzeNotice, detectBrowserAI, listOllamaModels, validateOllamaUrl, MO
 import { runSelfTests } from './selftest.mjs';
 
 const $ = (id) => document.getElementById(id);
-const PRINT_CAPS = { summary: 4, actions: 5, deadlines: 4, documents: 4, contacts: 3, unverified: 2, cited: 7 };
-const PRINT_TEXT_MAX = 170;
+const PRINT_CAPS = { summary: 3, actions: 4, deadlines: 3, documents: 3, contacts: 3, unverified: 2, cited: 5 };
+const PRINT_TEXT_MAX = 130;
 
 const state = {
   lang: 'en',
@@ -23,7 +23,9 @@ const state = {
   browserState: 'unsupported',
   ollama: { status: 'idle', models: [], base: null, error: null },
   selftest: null,
-  highlighted: null
+  highlighted: null,
+  scanTimer: null,
+  runs: 0
 };
 
 function el(tag, attrs = {}, ...children) {
@@ -198,11 +200,15 @@ function invalidateResult() {
 
 async function runAnalysis() {
   if (state.busy) return;
+  clearTimeout(state.scanTimer);
+  rescanPII(); // the gate never relies on the debounced scan having run
   const text = $('notice-input').value;
   state.error = null;
   if (state.pii.checked.size > 0) {
     state.error = { code: 'pii-unresolved' };
     renderResults();
+    state.runs += 1;
+    document.documentElement.dataset.runs = String(state.runs);
     return;
   }
   const acknowledgedPII = state.pii.findings.some((f) => f.context === 'personal');
@@ -231,6 +237,8 @@ async function runAnalysis() {
     $('analyze-btn').textContent = tr('analyze');
   }
   renderResults();
+  state.runs += 1;
+  document.documentElement.dataset.runs = String(state.runs);
   if (state.result) announce(`${tr('results.heading')}: ${pl('results.grounded', groundedCount(state.result))}`);
 }
 
@@ -299,7 +307,7 @@ function renderResults() {
       el('span', { text: pl('results.grounded', groundedCount(r)) }),
       el('span', { class: r.counts.unverified ? 'count-warn' : '', text: pl('results.unverified', r.counts.unverified) }),
       el('span', { class: r.counts.missing ? 'count-warn' : '', text: pl('results.missing', r.counts.missing) })),
-    r.grade.source !== null ? el('p', { class: 'meta tabular', text: r.grade.summary !== null ? tr('results.grade', r.grade) : tr('results.gradeSourceOnly', r.grade) }) : null);
+    r.grade.source !== null ? el('p', { class: 'meta tabular', text: tr('results.gradeSourceOnly', r.grade) }) : null);
 
   const summary = el('section', { class: 'out-block', 'aria-labelledby': 'summary-heading' },
     el('h3', { id: 'summary-heading', text: tr('summary.heading') }),
@@ -345,7 +353,7 @@ function renderResults() {
   body.replaceChildren(head, summary, checklist, missing, printBtn);
 
   $('source-panel').hidden = false;
-  $('source-count').textContent = pl('source.count', r.sentences.length);
+  $('source-heading').textContent = `${tr('source.heading')} (${pl('source.count', r.sentences.length)})`;
   $('source-list').replaceChildren(...r.sentences.map((s) => el('li', { dataset: { s: String(s.n) }, tabindex: '-1', id: `src-${s.n}` },
     el('span', { class: 'sn tabular', text: `S${s.n}` }), el('span', { class: 'st', text: s.text }))));
   if (state.highlighted) highlightSentence(state.highlighted, false);
@@ -460,14 +468,13 @@ function boot() {
     $('pii-panel').scrollIntoView({ block: 'nearest' });
   });
   $('clear-input').addEventListener('click', () => { loadText('', null); $('notice-input').focus(); });
-  let timer = null;
   $('notice-input').addEventListener('input', () => {
     state.sampleId = null;
     state.redactedCount = null;
     renderCharCount();
     if (state.result || state.error) invalidateResult();
-    clearTimeout(timer);
-    timer = setTimeout(rescanPII, 150);
+    clearTimeout(state.scanTimer);
+    state.scanTimer = setTimeout(rescanPII, 150);
   });
   $('redact-btn').addEventListener('click', redactChecked);
   $('analyze-btn').addEventListener('click', runAnalysis);

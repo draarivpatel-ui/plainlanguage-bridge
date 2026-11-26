@@ -44,7 +44,6 @@ export const STRINGS = {
     'ollama.status.fail': 'Could not reach a local Ollama server at that address.',
 
     'pii.heading': 'Personal details found',
-    'pii.intro': 'Checked items will be replaced before anything is analyzed. Office phone numbers and public addresses are left unchecked because the reader needs them.',
     'pii.count': { one: '{n} detail found', other: '{n} details found' },
     'pii.redact': 'Redact Detected Personal Details',
     'pii.redacted': { one: '{n} detail redacted.', other: '{n} details redacted.' },
@@ -84,8 +83,7 @@ export const STRINGS = {
     'results.model': 'Model: {model}',
     'results.stale': 'This model result is in {lang}. Run it again to read it in the language you picked.',
     'results.baselineEs': 'Without an AI model, quotes stay in the notice’s original language.',
-    'results.grade': 'Reading level estimate: original grade {source}, summary grade {summary}.',
-    'results.gradeSourceOnly': 'Reading level estimate of the original: grade {source}.',
+    'results.gradeSourceOnly': 'Reading level estimate of the original notice: grade {source}.',
     'results.grounded': { one: '{n} grounded item', other: '{n} grounded items' },
     'results.unverified': { one: '{n} unverified', other: '{n} unverified' },
     'results.missing': { one: '{n} missing detail', other: '{n} missing details' },
@@ -190,7 +188,6 @@ export const STRINGS = {
     'ollama.status.fail': 'No se pudo conectar con un servidor local de Ollama en esa dirección.',
 
     'pii.heading': 'Se encontraron datos personales',
-    'pii.intro': 'Los elementos marcados se reemplazan antes de analizar nada. Los teléfonos de oficinas y las direcciones públicas quedan sin marcar porque el lector los necesita.',
     'pii.count': { one: 'Se encontró {n} dato', other: 'Se encontraron {n} datos' },
     'pii.redact': 'Ocultar los datos personales detectados',
     'pii.redacted': { one: 'Se ocultó {n} dato.', other: 'Se ocultaron {n} datos.' },
@@ -230,7 +227,6 @@ export const STRINGS = {
     'results.model': 'Modelo: {model}',
     'results.stale': 'Este resultado del modelo está en {lang}. Vuelva a ejecutarlo para leerlo en el idioma elegido.',
     'results.baselineEs': 'Sin un modelo de IA, las citas se quedan en el idioma original del aviso.',
-    'results.grade': 'Nivel de lectura estimado: original grado {source}, resumen grado {summary}.',
     'results.gradeSourceOnly': 'Nivel de lectura estimado del original (en inglés): grado {source}.',
     'results.grounded': { one: '{n} elemento verificado', other: '{n} elementos verificados' },
     'results.unverified': { one: '{n} sin verificar', other: '{n} sin verificar' },
