@@ -29,6 +29,12 @@ function assertPolarityQuarantines(r, texts) {
   assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
 }
 
+function analyzeSummaryClaim(sourceText, summaryText, sources = [1, 2]) {
+  return verifyAnalysis({
+    summary: [{ text: summaryText, sources }], actions: [], deadlines: [], documents: [], contacts: []
+  }, splitSentences(sourceText));
+}
+
 test('splits lines into numbered sentences with offsets', () => {
   assert.equal(S.length, 3);
   assert.deepEqual(S.map((s) => s.n), [1, 2, 3]);
@@ -212,6 +218,39 @@ test('multi-sentence summary citations keep polarity scoped by sentence', () => 
   assert.equal(polarityConflict('Bring a photo ID', unpunctuatedJoined), false);
 });
 
+test('multi-instruction summary catches a negated ID contradiction', () => {
+  const claim = 'Do not bring ID. Submit the form.';
+  const r = analyzeSummaryClaim('Bring ID. Submit the form.', claim);
+  assert.equal(r.verified.summary.length, 0);
+  assertPolarityQuarantines(r, [claim]);
+});
+
+test('multi-instruction summary catches an affirmative consent contradiction', () => {
+  const source = 'Do not submit a consent form. A passport is not required.';
+  const claim = 'Submit a consent form. A passport is not required.';
+  const r = analyzeSummaryClaim(source, claim);
+  assert.equal(r.verified.summary.length, 0);
+  assertPolarityQuarantines(r, [claim]);
+});
+
+test('matching negative multi-instruction summary stays verified', () => {
+  const source = 'Do not submit a consent form. A passport is not required.';
+  const claim = 'Do not submit a consent form. A passport is not required.';
+  const r = analyzeSummaryClaim(source, claim);
+  assert.deepEqual(r.verified.summary.map((x) => x.text), [claim]);
+  assert.deepEqual(r.verified.summary[0].sources, [1, 2]);
+  assert.equal(r.unverified.length, 0);
+});
+
+test('matching mixed semicolon summary stays verified', () => {
+  const claim = 'Do not bring a passport; bring a birth certificate.';
+  assert.equal(verifySummaryLine({ text: claim, sources: [1] }, splitSentences(claim)).ok, true);
+  const r = analyzeSummaryClaim(`${claim} Families may attend.`, claim);
+  assert.deepEqual(r.verified.summary.map((x) => x.text), [claim]);
+  assert.deepEqual(r.verified.summary[0].sources, [1, 2]);
+  assert.equal(r.unverified.length, 0);
+});
+
 test('verifyAnalysis splits grounded and unverified items', () => {
   const analysis = {
     summary: [{ text: 'Sign and return a consent form by March 14.', sources: [1] }, { text: 'It costs $25.', sources: [1] }],
@@ -298,6 +337,13 @@ test('negated instructions conflict with affirmative claims both ways', () => {
   assert.equal(polarityConflict('Do not bring the signed consent form.', 'Bring the signed consent form.'), true);
   assert.equal(polarityConflict('Bring the signed consent form.', 'Bring the signed consent form.'), false);
   assert.equal(polarityConflict('Traiga el formulario.', 'No traiga el formulario.'), true);
+  assert.equal(polarityConflict('Do not bring a birth certificate.', 'Bring ID. Submit the form.'), true);
+  assert.equal(polarityConflict('Bring a birth certificate.', 'Do not bring ID.'), true);
+  assert.equal(polarityConflict('Bring a birth certificate.', 'Do not bring ID. Submit the form.'), false);
+
+  const mixed = 'Do not bring your photo identification if you already submit a birth certificate.';
+  assert.equal(polarityConflict(mixed, 'Bring your photo identification. Submit a birth certificate.'), true);
+  assert.equal(polarityConflict(mixed, mixed), false);
 });
 
 test('a negated cited action cannot become an affirmative verified claim', () => {

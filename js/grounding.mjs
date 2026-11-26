@@ -818,18 +818,30 @@ export function negativePolarityMention(mentionText, citedText) {
   return scopedClauses(citedText).some((c) => c.polarity === 'negative' && polarityRelated(mentionText, c.text));
 }
 
+function relatedPolarityConflict(polarity, related) {
+  const positive = related.some((c) => c.polarity === 'positive');
+  const negative = related.some((c) => c.polarity === 'negative');
+  return (polarity === 'positive' && negative && !positive) || (polarity === 'negative' && positive && !negative);
+}
+
 export function polarityConflict(claimText, citedText) {
-  const claim = instructionPolarity(claimText);
-  const claimPositive = claim.positive && !claim.negative;
-  const claimNegative = claim.negative && !claim.positive;
-  if (!claimPositive && !claimNegative) return false;
-  const clauses = scopedClauses(citedText);
-  const related = clauses.filter((c) => polarityRelated(claimText, c.text));
-  if (!related.length) {
-    const source = instructionPolarity(citedText);
-    return (source.negative && !source.positive && claimPositive) || (source.positive && !source.negative && claimNegative);
+  const claimClauses = scopedClauses(claimText);
+  const sourceClauses = scopedClauses(citedText);
+  const source = instructionPolarity(citedText);
+  const sourcePositive = source.positive && !source.negative;
+  const sourceNegative = source.negative && !source.positive;
+  for (const cc of claimClauses) {
+    const polarities = cc.polarity ? [cc.polarity] : claimClauses.length === 1 && cc.raw.positive && cc.raw.negative ? ['positive', 'negative'] : [];
+    for (const polarity of polarities) {
+      const related = sourceClauses.filter((sc) => polarityRelated(cc.text, sc.text));
+      if (related.length) {
+        if (relatedPolarityConflict(polarity, related)) return true;
+      } else if ((sourceNegative && polarity === 'positive') || (sourcePositive && polarity === 'negative')) {
+        return true;
+      }
+    }
   }
-  return related.some((c) => (claimPositive && c.polarity === 'negative') || (claimNegative && c.polarity === 'positive'));
+  return false;
 }
 
 // ---------- claim verification ----------
