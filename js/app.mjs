@@ -1,0 +1,482 @@
+// PlainLanguage Bridge page logic. Builds every node with createElement and textContent: no HTML
+// strings, so pasted notice text can never become markup.
+
+import { t, plural, STRINGS, LANG_NAMES } from './i18n.mjs';
+import { SAMPLES, PRIVACY_DEMO_HEADER, getSample } from './samples.mjs';
+import { scanPII, redactPII, maskValue } from './pii-guard.mjs';
+import { analyzeNotice, detectBrowserAI, listOllamaModels, validateOllamaUrl, MODES, MAX_INPUT_CHARS } from './ai-adapter.mjs';
+import { runSelfTests } from './selftest.mjs';
+
+const $ = (id) => document.getElementById(id);
+const PRINT_CAPS = { summary: 4, actions: 5, deadlines: 4, documents: 4, contacts: 3, unverified: 2, cited: 7 };
+const PRINT_TEXT_MAX = 170;
+
+const state = {
+  lang: 'en',
+  mode: MODES.BASELINE,
+  sampleId: null,
+  pii: { findings: [], checked: new Set() },
+  redactedCount: null,
+  result: null,
+  error: null,
+  busy: false,
+  browserState: 'unsupported',
+  ollama: { status: 'idle', models: [], base: null, error: null },
+  selftest: null,
+  highlighted: null
+};
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k === 'text') node.textContent = v;
+    else if (k === 'dataset') Object.assign(node.dataset, v);
+    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return node;
+}
+
+const tr = (key, vars) => t(state.lang, key, vars);
+const pl = (key, n, vars) => plural(state.lang, key, n, vars);
+
+function announce(msg) {
+  const a = $('announce');
+  a.textContent = '';
+  requestAnimationFrame(() => { a.textContent = msg; });
+}
+
+// ---------- static strings ----------
+
+function renderStatic() {
+  document.documentElement.lang = state.lang;
+  document.title = tr('app.title');
+  for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = tr(node.dataset.i18n);
+  for (const b of document.querySelectorAll('.lang-switch .seg')) b.setAttribute('aria-pressed', String(b.dataset.lang === state.lang));
+  $('print-sheet').setAttribute('aria-label', tr('print'));
+  const select = $('sample-select');
+  const current = select.value;
+  select.replaceChildren(el('option', { value: '', text: tr('input.sample.none') }), ...SAMPLES.map((s) => el('option', { value: s.id, text: s.title[state.lang] })));
+  select.value = current;
+  renderCharCount();
+  renderBrowserStatus();
+  renderOllama();
+}
+
+function renderCharCount() {
+  const n = $('notice-input').value.length;
+  $('char-count').textContent = pl('input.chars', n);
+}
+
+// ---------- privacy gate ----------
+
+function rescanPII() {
+  const text = $('notice-input').value;
+  const scan = scanPII(text);
+  const prev = state.pii;
+  const checked = new Set();
+  for (const f of scan.findings) {
+    const same = prev.findings.find((p) => p.start === f.start && p.end === f.end && p.type === f.type);
+    if (same ? prev.checked.has(same.id) : f.context === 'personal') checked.add(f.id);
+  }
+  state.pii = { findings: scan.findings, checked };
+  renderPII();
+}
+
+function renderPII() {
+  const { findings, checked } = state.pii;
+  const panel = $('pii-panel');
+  const clean = $('pii-clean');
+  const hasText = $('notice-input').value.trim().length > 0;
+  if (!findings.length) {
+    panel.hidden = true;
+    clean.hidden = !hasText;
+    clean.textContent = state.redactedCount ? `${pl('pii.redacted', state.redactedCount)} ${tr('pii.clean')}` : tr('pii.clean');
+  } else {
+    clean.hidden = true;
+    panel.hidden = false;
+    $('pii-heading').textContent = `${tr('pii.heading')}: ${pl('pii.count', findings.length)}`;
+    $('pii-list').replaceChildren(...findings.map((f) => {
+      const id = `pii-${f.id}`;
+      return el('li', { class: `pii-item is-${f.context}` },
+        el('input', { type: 'checkbox', id, checked: checked.has(f.id), onchange: (e) => {
+          if (e.target.checked) state.pii.checked.add(f.id); else state.pii.checked.delete(f.id);
+          renderAnalyzeGate();
+        } }),
+        el('label', { for: id },
+          el('span', { class: 'pii-type', text: tr(`pii.type.${f.type}`) }),
+          el('span', { class: 'pii-mask', text: maskValue(f) }),
+          el('span', { class: 'pii-ctx', text: tr(f.context === 'public' ? 'pii.public' : 'pii.personal') })));
+    }));
+  }
+  renderAnalyzeGate();
+}
+
+function renderAnalyzeGate() {
+  const blocked = state.pii.checked.size > 0;
+  $('redact-btn').disabled = !blocked;
+  if (blocked && !state.error) $('input-error').textContent = tr('pii.blocked');
+  else if (!state.error) $('input-error').textContent = '';
+}
+
+function redactChecked() {
+  const input = $('notice-input');
+  const { findings, checked } = state.pii;
+  const r = redactPII(input.value, findings, (f) => checked.has(f.id));
+  input.value = r.text;
+  state.redactedCount = r.redacted;
+  state.pii = { findings: [], checked: new Set() };
+  invalidateResult();
+  rescanPII();
+  renderCharCount();
+  announce(pl('pii.redacted', r.redacted));
+}
+
+// ---------- engines ----------
+
+function renderBrowserStatus() {
+  $('browser-status').textContent = tr(`browser.${state.browserState}`);
+  const usable = ['available', 'downloadable', 'downloading'].includes(state.browserState);
+  $('mode-browser').disabled = !usable;
+  $('choice-browser').classList.toggle('is-disabled', !usable);
+}
+
+function renderOllama() {
+  const o = state.ollama;
+  const status = $('ollama-status');
+  if (o.status === 'checking') status.textContent = tr('ollama.status.checking');
+  else if (o.status === 'ok') status.textContent = pl('ollama.status.ok', o.models.length);
+  else if (o.status === 'fail') status.textContent = o.error && o.error !== 'unreachable' ? tr(`error.${o.error}`) : tr('ollama.status.fail');
+  else status.textContent = tr('ollama.status.idle');
+  const select = $('ollama-model');
+  const current = select.value;
+  select.replaceChildren(...(o.models.length ? o.models.map((m) => el('option', { value: m, text: m })) : [el('option', { value: '', text: tr('engine.ollama.none') })]));
+  if (o.models.includes(current)) select.value = current;
+  $('ollama-fields').classList.toggle('is-active', state.mode === MODES.OLLAMA);
+}
+
+async function connectOllama() {
+  const url = $('ollama-url').value;
+  const v = validateOllamaUrl(url);
+  if (!v.ok) {
+    state.ollama = { status: 'fail', models: [], base: null, error: v.code };
+    renderOllama();
+    return;
+  }
+  state.ollama = { status: 'checking', models: [], base: null, error: null };
+  renderOllama();
+  try {
+    const r = await listOllamaModels(url);
+    state.ollama = { status: 'ok', models: r.models, base: r.base, error: null };
+  } catch (e) {
+    state.ollama = { status: 'fail', models: [], base: null, error: e.code || 'unreachable' };
+  }
+  renderOllama();
+}
+
+// ---------- analysis ----------
+
+function invalidateResult() {
+  state.result = null;
+  state.error = null;
+  state.highlighted = null;
+  renderResults();
+}
+
+async function runAnalysis() {
+  if (state.busy) return;
+  const text = $('notice-input').value;
+  state.error = null;
+  if (state.pii.checked.size > 0) {
+    state.error = { code: 'pii-unresolved' };
+    renderResults();
+    return;
+  }
+  const acknowledgedPII = state.pii.findings.some((f) => f.context === 'personal');
+  state.busy = true;
+  $('analyze-btn').disabled = true;
+  $('analyze-btn').textContent = tr('analyzing');
+  try {
+    const r = await analyzeNotice(text, {
+      mode: state.mode,
+      lang: state.lang,
+      ollamaUrl: $('ollama-url').value,
+      model: $('ollama-model').value,
+      acknowledgedPII,
+      allowDownload: state.mode === MODES.BROWSER
+    });
+    if (r.ok) {
+      state.result = { ...r, sampleId: state.sampleId };
+      state.highlighted = null;
+    } else {
+      state.result = null;
+      state.error = { code: r.code };
+    }
+  } finally {
+    state.busy = false;
+    $('analyze-btn').disabled = false;
+    $('analyze-btn').textContent = tr('analyze');
+  }
+  renderResults();
+  if (state.result) announce(`${tr('results.heading')}: ${pl('results.grounded', groundedCount(state.result))}`);
+}
+
+function groundedCount(r) {
+  return r.counts.summary + r.counts.actions + r.counts.deadlines + r.counts.documents + r.counts.contacts;
+}
+
+function modeLabel(mode) {
+  if (mode === MODES.OLLAMA) return tr('engine.ollama');
+  if (mode === MODES.BROWSER) return tr('engine.browser');
+  return tr('engine.baseline');
+}
+
+function citeButton(n) {
+  return el('button', {
+    type: 'button', class: 'cite', dataset: { s: String(n) }, 'aria-label': tr('cite.aria', { n }),
+    onclick: () => highlightSentence(n, true)
+  }, tr('cite', { n }));
+}
+
+function highlightSentence(n, focus) {
+  state.highlighted = n;
+  for (const li of document.querySelectorAll('#source-list li')) {
+    const on = li.dataset.s === String(n);
+    li.classList.toggle('is-highlighted', on);
+    if (on) li.setAttribute('aria-current', 'true'); else li.removeAttribute('aria-current');
+  }
+  for (const b of document.querySelectorAll('.cite')) b.classList.toggle('is-active', b.dataset.s === String(n));
+  if (focus) {
+    const target = document.querySelector(`#source-list li[data-s="${n}"]`);
+    if (target) {
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
+      target.focus({ preventScroll: true });
+    }
+  }
+}
+
+function section(titleKey, items, renderItem, headingTag = 'h4') {
+  return el('div', { class: 'out-section' },
+    el(headingTag, { text: tr(titleKey) }),
+    items.length ? el('ul', { class: 'out-list' }, items.map(renderItem)) : el('p', { class: 'meta', text: tr('none') }));
+}
+
+function renderResults() {
+  const body = $('results-body');
+  const r = state.result;
+  const errorBox = $('input-error');
+  errorBox.textContent = state.error ? tr(`error.${state.error.code}`, { max: MAX_INPUT_CHARS }) : '';
+  if (!state.error) renderAnalyzeGate();
+  if (!r) {
+    body.replaceChildren(el('p', { class: 'empty', text: tr('results.empty') }));
+    $('source-panel').hidden = true;
+    $('print-sheet').replaceChildren();
+    return;
+  }
+  const v = r.verified;
+  const isAI = r.mode !== MODES.BASELINE;
+  const head = el('div', { class: 'result-head' },
+    el('p', { class: `mode-badge ${isAI ? 'is-ai' : 'is-baseline'}`, id: 'mode-badge', dataset: { mode: r.mode } },
+      el('span', { class: 'mode-key', text: `${tr('results.mode')}: ` }), modeLabel(r.mode)),
+    r.model ? el('p', { class: 'meta', text: tr('results.model', { model: r.model }) }) : null,
+    isAI && r.lang !== state.lang ? el('p', { class: 'stale', text: tr('results.stale', { lang: LANG_NAMES[state.lang][r.lang] }) }) : null,
+    !isAI && r.lang === 'es' ? el('p', { class: 'meta', text: tr('results.baselineEs') }) : null,
+    el('p', { class: 'counts tabular', id: 'result-counts' },
+      el('span', { text: pl('results.grounded', groundedCount(r)) }),
+      el('span', { class: r.counts.unverified ? 'count-warn' : '', text: pl('results.unverified', r.counts.unverified) }),
+      el('span', { class: r.counts.missing ? 'count-warn' : '', text: pl('results.missing', r.counts.missing) })),
+    r.grade.source !== null ? el('p', { class: 'meta tabular', text: r.grade.summary !== null ? tr('results.grade', r.grade) : tr('results.gradeSourceOnly', r.grade) }) : null);
+
+  const summary = el('section', { class: 'out-block', 'aria-labelledby': 'summary-heading' },
+    el('h3', { id: 'summary-heading', text: tr('summary.heading') }),
+    v.summary.length ? el('ul', { class: 'out-list summary-list' }, v.summary.map((line) =>
+      el('li', {}, el('span', { class: 'out-text', text: line.text }), el('span', { class: 'cites' }, line.sources.map(citeButton)))))
+      : el('p', { class: 'meta', text: tr('none') }));
+
+  const itemRow = (item, prefix) => el('li', {},
+    prefix || null,
+    el('span', { class: 'out-text', text: item.text }),
+    el('span', { class: 'cites' }, citeButton(item.source), item.corrected ? el('span', { class: 'meta', text: ` (${tr('corrected')})` }) : null));
+
+  let checkId = 0;
+  const checklist = el('section', { class: 'out-block', 'aria-labelledby': 'checklist-heading' },
+    el('h3', { id: 'checklist-heading', text: tr('checklist.heading') }),
+    section('actions.heading', v.actions, (a) => {
+      const id = `act-${checkId += 1}`;
+      return el('li', { class: 'check-item' },
+        el('input', { type: 'checkbox', id }),
+        el('label', { for: id, text: a.text }),
+        el('span', { class: 'cites' }, citeButton(a.source)));
+    }),
+    section('deadlines.heading', v.deadlines, (d) => itemRow(d, el('span', { class: `kind kind-${d.kind === 'date' ? 'date' : 'deadline'}`, text: tr(d.kind === 'date' ? 'kind.date' : 'kind.deadline') }))),
+    section('documents.heading', v.documents, (d) => itemRow(d)),
+    section('contacts.heading', v.contacts, (c) => itemRow(c)));
+
+  const missingItems = r.missing.map((k) => el('li', { class: 'missing-item', dataset: { missing: k }, text: tr(`missing.${k}`) }));
+  const missing = el('section', { class: 'out-block block-missing', 'aria-labelledby': 'missing-heading', id: 'missing-panel' },
+    el('h3', { id: 'missing-heading', text: tr('missing.heading') }),
+    missingItems.length ? el('ul', { class: 'out-list' }, missingItems) : el('p', { class: 'meta', text: tr('missing.none') }),
+    r.unverified.length ? el('div', { class: 'unverified', id: 'unverified-panel' },
+      el('h4', { text: tr('unverified.heading') }),
+      el('p', { class: 'meta', text: pl('unverified.lead', r.unverified.length) }),
+      el('ul', { class: 'out-list' }, r.unverified.map((u) => el('li', {},
+        el('span', { class: 'kind kind-unverified', text: tr(`section.${u.section}`) }),
+        el('q', { class: 'out-text', text: u.text || '…' }),
+        el('span', { class: 'reason', text: tr(`reason.${u.reason}`, { token: u.token ? u.token.value : '' }) }))))) : null,
+    r.modelNotes.length ? el('div', { class: 'notes' },
+      el('h4', { text: tr('notes.heading') }),
+      el('ul', { class: 'out-list' }, r.modelNotes.map((n) => el('li', { text: n })))) : null);
+
+  const printBtn = el('button', { type: 'button', class: 'btn', id: 'print-btn', onclick: () => window.print() }, tr('print'));
+  body.replaceChildren(head, summary, checklist, missing, printBtn);
+
+  $('source-panel').hidden = false;
+  $('source-count').textContent = pl('source.count', r.sentences.length);
+  $('source-list').replaceChildren(...r.sentences.map((s) => el('li', { dataset: { s: String(s.n) }, tabindex: '-1', id: `src-${s.n}` },
+    el('span', { class: 'sn tabular', text: `S${s.n}` }), el('span', { class: 'st', text: s.text }))));
+  if (state.highlighted) highlightSentence(state.highlighted, false);
+  renderPrint();
+}
+
+// ---------- one-page print sheet ----------
+
+function clip(text) {
+  return text.length > PRINT_TEXT_MAX ? `${text.slice(0, PRINT_TEXT_MAX - 1).trimEnd()}…` : text;
+}
+
+function renderPrint() {
+  const r = state.result;
+  const sheet = $('print-sheet');
+  if (!r) { sheet.replaceChildren(); return; }
+  const v = r.verified;
+  const cited = new Set();
+  const cite = (n) => { cited.add(n); return el('span', { class: 'p-cite tabular', text: `[S${n}]` }); };
+  const more = (total, cap) => (total > cap ? el('li', { class: 'p-more', text: pl('print.more', total - cap) }) : null);
+  const list = (items, cap, row) => el('ul', { class: 'p-list' }, items.slice(0, cap).map(row), more(items.length, cap));
+  const sample = getSample(r.sampleId);
+  const block = (key, items, cap, row) => el('div', { class: 'p-block' }, el('h3', { text: tr(key) }),
+    items.length ? list(items, cap, row) : el('p', { class: 'p-none', text: tr('none') }));
+  const box = (text, n) => el('li', { class: 'p-check' }, clip(text), ' ', cite(n));
+
+  const printed = el('div', { class: 'p-grid' },
+    block('actions.heading', v.actions, PRINT_CAPS.actions, (a) => box(a.text, a.source)),
+    block('deadlines.heading', v.deadlines, PRINT_CAPS.deadlines, (d) => el('li', {}, el('strong', { text: `${tr(d.kind === 'date' ? 'kind.date' : 'kind.deadline')}: ` }), clip(d.text), ' ', cite(d.source))),
+    block('documents.heading', v.documents, PRINT_CAPS.documents, (d) => box(d.text, d.source)),
+    block('contacts.heading', v.contacts, PRINT_CAPS.contacts, (c) => el('li', {}, clip(c.text), ' ', cite(c.source))));
+
+  const summary = el('div', { class: 'p-block p-summary' }, el('h3', { text: tr('summary.heading') }),
+    v.summary.length ? list(v.summary, PRINT_CAPS.summary, (l) => el('li', {}, clip(l.text), ' ', ...l.sources.map(cite))) : el('p', { class: 'p-none', text: tr('none') }));
+
+  const missing = el('div', { class: 'p-block p-missing' }, el('h3', { text: tr('missing.heading') }),
+    r.missing.length ? el('ul', { class: 'p-list' }, r.missing.map((k) => el('li', { text: tr(`missing.${k}`) }))) : el('p', { class: 'p-none', text: tr('missing.none') }),
+    r.unverified.length ? el('p', { class: 'p-unverified' }, el('strong', { text: `${tr('unverified.heading')}: ` }), pl('results.unverified', r.unverified.length),
+      '. ', r.unverified.slice(0, PRINT_CAPS.unverified).map((u) => `“${clip(u.text || '…')}”`).join(' ')) : null);
+
+  const citedList = [...cited].sort((a, b) => a - b);
+  const sources = el('div', { class: 'p-block p-sources' }, el('h3', { text: tr('print.cited') }),
+    el('ul', { class: 'p-list' }, citedList.slice(0, PRINT_CAPS.cited).map((n) => {
+      const s = r.sentences.find((x) => x.n === n);
+      return el('li', {}, el('span', { class: 'p-cite tabular', text: `S${n} ` }), clip(s ? s.text : ''));
+    }), more(citedList.length, PRINT_CAPS.cited)));
+
+  sheet.replaceChildren(
+    el('header', { class: 'p-head' },
+      el('h1', { text: `${tr('app.title')}: ${tr('print.title')}` }),
+      el('p', { class: 'p-notice', text: sample ? sample.title[state.lang] : tr('print.pasted') })),
+    el('p', { class: 'p-authority', text: tr('authority') }),
+    el('p', { class: 'p-mode' }, el('strong', { text: `${tr('results.mode')}: ` }), modeLabel(r.mode), r.model ? ` (${r.model})` : ''),
+    summary, printed, missing, sources,
+    el('p', { class: 'p-foot', text: tr('print.footer') }));
+}
+
+// ---------- self-test ----------
+
+function renderSelfTest() {
+  const results = state.selftest;
+  if (!results) { $('selftest-summary').textContent = ''; $('selftest-list').replaceChildren(); return; }
+  const passed = results.filter((x) => x.ok).length;
+  $('selftest-summary').textContent = pl('selftest.result', results.length, { passed });
+  $('selftest-list').replaceChildren(...results.map((x) => el('li', { class: x.ok ? 'is-pass' : 'is-fail', dataset: { id: x.id } },
+    el('span', { class: 'st-mark', text: tr(x.ok ? 'selftest.pass' : 'selftest.fail') }), el('span', { text: tr(`selftest.${x.id}`) }))));
+}
+
+// ---------- language ----------
+
+async function setLang(lang) {
+  if (!STRINGS[lang] || lang === state.lang) return;
+  state.lang = lang;
+  renderStatic();
+  renderPII();
+  if (state.result && state.result.mode === MODES.BASELINE) {
+    const r = await analyzeNotice(state.result.text, { mode: MODES.BASELINE, lang });
+    if (r.ok) state.result = { ...r, sampleId: state.result.sampleId };
+  }
+  renderResults();
+  renderSelfTest();
+  try { localStorage.setItem('plb-lang', lang); } catch { /* storage blocked */ }
+}
+
+// ---------- boot ----------
+
+function loadText(text, sampleId) {
+  $('notice-input').value = text;
+  state.sampleId = sampleId;
+  state.redactedCount = null;
+  state.pii = { findings: [], checked: new Set() };
+  invalidateResult();
+  rescanPII();
+  renderCharCount();
+}
+
+function boot() {
+  $('boot-notice').hidden = true;
+  let saved = null;
+  try { saved = localStorage.getItem('plb-lang'); } catch { /* storage blocked */ }
+  if (saved === 'es') state.lang = 'es';
+  renderStatic();
+  renderResults();
+
+  for (const b of document.querySelectorAll('.lang-switch .seg')) b.addEventListener('click', () => setLang(b.dataset.lang));
+  $('load-sample').addEventListener('click', () => {
+    const s = getSample($('sample-select').value);
+    if (s) loadText(s.text, s.id);
+  });
+  $('privacy-demo').addEventListener('click', () => {
+    loadText(PRIVACY_DEMO_HEADER + SAMPLES[0].text, SAMPLES[0].id);
+    $('pii-panel').scrollIntoView({ block: 'nearest' });
+  });
+  $('clear-input').addEventListener('click', () => { loadText('', null); $('notice-input').focus(); });
+  let timer = null;
+  $('notice-input').addEventListener('input', () => {
+    state.sampleId = null;
+    state.redactedCount = null;
+    renderCharCount();
+    if (state.result || state.error) invalidateResult();
+    clearTimeout(timer);
+    timer = setTimeout(rescanPII, 150);
+  });
+  $('redact-btn').addEventListener('click', redactChecked);
+  $('analyze-btn').addEventListener('click', runAnalysis);
+  $('ollama-connect').addEventListener('click', connectOllama);
+  for (const radio of document.querySelectorAll('input[name="mode"]')) {
+    radio.addEventListener('change', () => { if (radio.checked) { state.mode = radio.value; renderOllama(); } });
+  }
+  $('selftest-run').addEventListener('click', async () => {
+    $('selftest-run').disabled = true;
+    try { state.selftest = await runSelfTests(); } finally { $('selftest-run').disabled = false; }
+    renderSelfTest();
+  });
+  window.addEventListener('beforeprint', renderPrint);
+
+  detectBrowserAI(state.lang).then((s) => { state.browserState = s; renderBrowserStatus(); });
+  document.documentElement.classList.add('is-ready');
+}
+
+boot();

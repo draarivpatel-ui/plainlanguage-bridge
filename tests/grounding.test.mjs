@@ -1,0 +1,205 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  splitSentences, normalizeForMatch, extractCriticalTokens, findUnsupportedToken,
+  verifyClaim, verifySummaryLine, verifyAnalysis, GROUNDING_REASONS
+} from '../js/grounding.mjs';
+
+const NOTICE = `Families must return the signed consent form to the nurse by Friday, March 14.
+The clinic opens at 8:00 a.m. on Saturday, March 22 in the gym.
+For questions, call the Health Office at (555) 555-0142 or email health@example.org.`;
+const S = splitSentences(NOTICE);
+
+test('splits lines into numbered sentences with offsets', () => {
+  assert.equal(S.length, 3);
+  assert.deepEqual(S.map((s) => s.n), [1, 2, 3]);
+  for (const s of S) assert.equal(NOTICE.slice(s.start, s.end), s.text);
+});
+
+test('splits two sentences on one line', () => {
+  const s = splitSentences('Bring your form. Then sign in at the desk.');
+  assert.equal(s.length, 2);
+  assert.equal(s[1].text, 'Then sign in at the desk.');
+});
+
+test('does not split on a.m. followed by a weekday', () => {
+  assert.equal(splitSentences('Doors open at 8 a.m. Friday, March 3 for all.').length, 1);
+});
+
+test('splits after a.m. when a new sentence starts', () => {
+  assert.equal(splitSentences('Doors open at 8 a.m. Bring water.').length, 2);
+});
+
+test('does not split on common abbreviations', () => {
+  assert.equal(splitSentences('Meet Dr. Rivera in Rm. 12 at 400 Oak St. near the gym.').length, 1);
+});
+
+test('does not split decimals, emails or web addresses', () => {
+  assert.equal(splitSentences('The fee is 2.50 dollars, see fees.example.org or ask a.b@example.org today.').length, 1);
+});
+
+test('strips bullet markers but keeps offsets exact', () => {
+  const text = '- Bring a photo ID\n* Bring a pencil\n1. Arrive early';
+  const s = splitSentences(text);
+  assert.deepEqual(s.map((x) => x.text), ['Bring a photo ID', 'Bring a pencil', 'Arrive early']);
+  for (const x of s) assert.equal(text.slice(x.start, x.end), x.text);
+});
+
+test('skips blank and punctuation-only lines', () => {
+  assert.equal(splitSentences('\n\n---\n...\nReal line here.\n\n').length, 1);
+});
+
+test('empty and non-string input give no sentences', () => {
+  assert.deepEqual(splitSentences(''), []);
+  assert.deepEqual(splitSentences(null), []);
+});
+
+test('normalizes quotes, dash characters and whitespace', () => {
+  assert.equal(normalizeForMatch('  “Hello”  World’s  '), 'hello" world\'s');
+  assert.equal(normalizeForMatch('a' + String.fromCharCode(0x2014) + 'b'), 'a-b');
+});
+
+test('extracts numbers, months, weekdays, emails and urls', () => {
+  const t = extractCriticalTokens('Call 555-0142 by Friday, March 14 or visit go.example.org or mail a@example.org');
+  assert.deepEqual(t.numbers.sort(), ['142', '14', '555'].sort());
+  assert.deepEqual(t.months, [2]);
+  assert.deepEqual(t.weekdays, [5]);
+  assert.deepEqual(t.emails, ['a@example.org']);
+  assert.deepEqual(t.urls, ['go.example.org']);
+});
+
+test('treats "may" as a month only near a number', () => {
+  assert.deepEqual(extractCriticalTokens('Families may apply').months, []);
+  assert.deepEqual(extractCriticalTokens('Due May 3').months, [4]);
+});
+
+test('maps Spanish months and weekdays', () => {
+  const t = extractCriticalTokens('El viernes 14 de marzo');
+  assert.deepEqual(t.months, [2]);
+  assert.deepEqual(t.weekdays, [5]);
+});
+
+test('a Spanish date is supported by the English sentence', () => {
+  assert.equal(findUnsupportedToken('Viernes 14 de marzo', S[0].text), null);
+});
+
+test('a numeric month in the source supports a month name', () => {
+  assert.equal(findUnsupportedToken('Due March 14', 'Due 3/14 at noon.'), null);
+});
+
+test('an invented number is reported', () => {
+  assert.deepEqual(findUnsupportedToken('Turn it in by March 15', S[0].text), { kind: 'number', value: '15' });
+});
+
+test('an invented month is reported', () => {
+  assert.equal(findUnsupportedToken('Turn it in by April 14', S[0].text).kind, 'month');
+});
+
+test('an invented weekday is reported', () => {
+  assert.equal(findUnsupportedToken('Turn it in by Monday', S[0].text).kind, 'weekday');
+});
+
+test('an invented email is reported', () => {
+  assert.equal(findUnsupportedToken('Email office@example.org', S[2].text).kind, 'email');
+});
+
+test('an invented website is reported', () => {
+  assert.equal(findUnsupportedToken('See help.example.org', S[2].text).kind, 'url');
+});
+
+test('a grounded claim passes with its source', () => {
+  const r = verifyClaim({ text: 'Return the signed consent form by Friday, March 14.', source: 1, quote: 'return the signed consent form' }, S);
+  assert.deepEqual(r, { ok: true, source: 1, corrected: false });
+});
+
+test('accepts "S2" style source labels', () => {
+  assert.equal(verifyClaim({ text: 'Clinic opens March 22.', source: 'S2', quote: 'The clinic opens at 8:00' }, S).ok, true);
+});
+
+test('a quote cited to the wrong sentence is re-anchored and marked corrected', () => {
+  const r = verifyClaim({ text: 'Call the Health Office.', source: 1, quote: 'call the Health Office at' }, S);
+  assert.equal(r.ok, true);
+  assert.equal(r.source, 3);
+  assert.equal(r.corrected, true);
+});
+
+test('a quote that is not in the notice is quarantined', () => {
+  assert.equal(verifyClaim({ text: 'Bring lunch money.', source: 1, quote: 'bring five dollars for lunch' }, S).reason, 'quote-not-in-source');
+});
+
+test('a missing quote is quarantined', () => {
+  assert.equal(verifyClaim({ text: 'Bring the form.', source: 1 }, S).reason, 'quote-missing');
+});
+
+test('a too-short quote is quarantined', () => {
+  assert.equal(verifyClaim({ text: 'Bring the form.', source: 1, quote: 'the' }, S).reason, 'quote-too-short');
+});
+
+test('a nonexistent sentence number is quarantined', () => {
+  assert.equal(verifyClaim({ text: 'Bring the form.', source: 99, quote: 'not in the notice at all' }, S).reason, 'bad-source-index');
+});
+
+test('a real quote with an invented deadline is quarantined', () => {
+  const r = verifyClaim({ text: 'Return the form by March 20.', source: 1, quote: 'return the signed consent form' }, S);
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'token-not-in-source');
+  assert.equal(r.token.value, '20');
+});
+
+test('the date field is checked too', () => {
+  const r = verifyClaim({ text: 'Return the form.', date: 'April 1', source: 1, quote: 'return the signed consent form' }, S);
+  assert.equal(r.reason, 'token-not-in-source');
+});
+
+test('empty text is quarantined', () => {
+  assert.equal(verifyClaim({ text: '  ', source: 1, quote: 'return the signed consent form' }, S).reason, 'empty-text');
+});
+
+test('non-object claims are malformed', () => {
+  assert.equal(verifyClaim(null, S).reason, 'malformed');
+  assert.equal(verifyClaim('text', S).reason, 'malformed');
+});
+
+test('summary lines need at least one real source', () => {
+  assert.equal(verifySummaryLine({ text: 'A clinic is coming.', sources: [] }, S).reason, 'no-source');
+  assert.equal(verifySummaryLine({ text: 'A clinic is coming.', sources: [7] }, S).reason, 'bad-source-index');
+  assert.equal(verifySummaryLine({ text: 'A clinic is coming.', sources: [2] }, S).ok, true);
+});
+
+test('summary tokens are checked across all cited sentences', () => {
+  assert.equal(verifySummaryLine({ text: 'Form due March 14, clinic March 22.', sources: [1, 2] }, S).ok, true);
+  assert.equal(verifySummaryLine({ text: 'Form due March 14, clinic March 22.', sources: [1] }, S).reason, 'token-not-in-source');
+});
+
+test('verifyAnalysis splits grounded and unverified items', () => {
+  const analysis = {
+    summary: [{ text: 'Sign and return a consent form by March 14.', sources: [1] }, { text: 'It costs $25.', sources: [1] }],
+    actions: [{ text: 'Return the consent form.', source: 1, quote: 'return the signed consent form' }],
+    deadlines: [{ text: 'March 30', date: 'March 30', source: 1, quote: 'by Friday, March 14' }],
+    documents: [{ text: 'Consent form', source: 1, quote: 'the signed consent form' }],
+    contacts: [{ text: 'Health Office (555) 555-0199', source: 3, quote: 'call the Health Office' }]
+  };
+  const { verified, unverified } = verifyAnalysis(analysis, S);
+  assert.equal(verified.summary.length, 1);
+  assert.equal(verified.actions.length, 1);
+  assert.equal(verified.deadlines.length, 0);
+  assert.equal(verified.documents.length, 1);
+  assert.equal(verified.contacts.length, 0);
+  assert.equal(unverified.length, 3);
+  assert.deepEqual(unverified.map((u) => u.section).sort(), ['contacts', 'deadlines', 'summary']);
+});
+
+test('verifyAnalysis tolerates missing or non-list sections', () => {
+  const { verified, unverified } = verifyAnalysis({ actions: 'nope', summary: null }, S);
+  assert.equal(Object.values(verified).flat().length, 0);
+  assert.equal(unverified.length, 0);
+  assert.doesNotThrow(() => verifyAnalysis(undefined, S));
+});
+
+test('every quarantine reason is a known code', () => {
+  const bad = [null, { text: '' }, { text: 'x', quote: 'x' }, { text: 'x', source: 9, quote: 'nothing like this here' }];
+  for (const b of bad) {
+    const r = verifyClaim(b, S);
+    assert.ok(GROUNDING_REASONS.includes(r.reason), r.reason);
+  }
+});

@@ -1,0 +1,14 @@
+{
+  "name": "plainlanguage-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Privacy-first reading aid that turns public school and community notices into plain English or Spanish, with every claim tied to a source sentence.",
+  "license": "MIT",
+  "scripts": {
+    "start": "node scripts/serve.mjs",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "verify:counts": "node scripts/verify-test-counts.mjs",
+    "audit:browser": "node tests/browser-audit.mjs"
+  }
+}

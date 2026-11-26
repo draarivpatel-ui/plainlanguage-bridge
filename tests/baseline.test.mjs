@@ -1,0 +1,166 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  extractBaseline, findDates, formatDate, simplifySentence, detectAction, findDocuments, findContacts,
+  detectTopic, detectMissingInfo, MISSING_KEYS
+} from '../js/baseline-extractor.mjs';
+import { splitSentences, verifyAnalysis, extractCriticalTokens } from '../js/grounding.mjs';
+import { readingGrade, countSyllables } from '../js/readability.mjs';
+import { SAMPLES } from '../js/samples.mjs';
+
+test('finds a weekday, month and day', () => {
+  const [d] = findDates('Turn it in by Friday, August 13.');
+  assert.equal(d.weekday, 5);
+  assert.equal(d.month, 7);
+  assert.equal(d.day, 13);
+});
+
+test('finds numeric dates and attaches a time', () => {
+  const [d] = findDates('Doors open 3/14 at 9:30 a.m. sharp.');
+  assert.equal(d.month, 2);
+  assert.equal(d.day, 14);
+  assert.match(d.time, /9:30/);
+});
+
+test('ignores impossible dates', () => {
+  assert.deepEqual(findDates('Room 13/40 and March 45.'), []);
+});
+
+test('formats dates in English and Spanish', () => {
+  const d = { weekday: 5, month: 7, day: 13, year: null };
+  assert.equal(formatDate(d, 'en'), 'Friday, August 13');
+  assert.equal(formatDate(d, 'es'), 'Viernes 13 de agosto');
+});
+
+test('simplifies formal phrases without adding tokens', () => {
+  const src = 'Please submit the form no later than Friday, May 2 prior to the meeting in lieu of a letter.';
+  const out = simplifySentence(src);
+  assert.equal(out, 'Turn in the form by Friday, May 2 before the meeting instead of a letter.');
+  const a = extractCriticalTokens(src);
+  const b = extractCriticalTokens(out);
+  assert.deepEqual(b.numbers, a.numbers);
+  assert.deepEqual(b.months, a.months);
+});
+
+test('detects imperative and modal actions', () => {
+  assert.equal(detectAction('Return the signed form.').verb, 'return');
+  assert.equal(detectAction('Please bring a pencil.').verb, 'bring');
+  assert.equal(detectAction('Families must also complete the form.').verb, 'complete');
+  assert.equal(detectAction('Do not drive through water.').verb, 'avoid');
+  assert.equal(detectAction('All final forms are due on Friday.').verb, 'turn in');
+  assert.equal(detectAction('The library is a quiet place.'), null);
+});
+
+test('each action has a Spanish label', () => {
+  assert.equal(detectAction('Register online today.').es, 'Inscribirse');
+  assert.equal(detectAction('Sign the form.').es, 'Firmar');
+});
+
+test('finds document phrases', () => {
+  assert.deepEqual(findDocuments('Bring proof of residence, such as a utility bill or lease.'), ['proof of residence', 'utility bill', 'lease']);
+  assert.deepEqual(findDocuments('Return the signed consent form today.'), ['signed consent form']);
+  assert.deepEqual(findDocuments('Records are kept on file.'), []);
+});
+
+test('finds contact details and the office name', () => {
+  const c = findContacts('Questions may be directed to the Transportation Department at 555-555-0123.');
+  assert.deepEqual(c.phones, ['555-555-0123']);
+  assert.equal(c.office, 'Transportation Department');
+  assert.equal(findContacts('No contact here.'), null);
+});
+
+test('separates an email from a website', () => {
+  const c = findContacts('See go.example.org or write help@example.org.');
+  assert.deepEqual(c.emails, ['help@example.org']);
+  assert.deepEqual(c.urls, ['go.example.org']);
+});
+
+test('detects topics and falls back to a generic topic', () => {
+  assert.equal(detectTopic('Sandbags for the flood season').key, 'flood');
+  assert.equal(detectTopic('Hello there').key, 'general');
+});
+
+test('missing-info keys are the five promised categories', () => {
+  assert.deepEqual(MISSING_KEYS, ['deadline', 'cost', 'contact', 'eligibility', 'location']);
+});
+
+test('flags every category for a bare event notice', () => {
+  assert.deepEqual(detectMissingInfo('A workshop will be held soon. Register to join us.').sort(), ['contact', 'cost', 'deadline', 'eligibility', 'location'].sort());
+});
+
+test('flags nothing when every detail is present', () => {
+  const text = 'The free workshop is open to teens ages 13 to 18. Register by March 3 in Room 4. Call the front office at 555-555-0100.';
+  assert.deepEqual(detectMissingInfo(text), []);
+});
+
+test('missing info is empty for empty text', () => {
+  assert.deepEqual(detectMissingInfo('   '), []);
+});
+
+test('baseline output passes its own grounding verifier in both languages', () => {
+  for (const s of SAMPLES) {
+    for (const lang of ['en', 'es']) {
+      const sentences = splitSentences(s.text);
+      const { unverified } = verifyAnalysis(extractBaseline(s.text, lang, sentences), sentences);
+      assert.equal(unverified.length, 0, `${s.id} ${lang}: ${JSON.stringify(unverified)}`);
+    }
+  }
+});
+
+test('every baseline item cites a quote that is its own source sentence', () => {
+  const sentences = splitSentences(SAMPLES[3].text);
+  const a = extractBaseline(SAMPLES[3].text, 'en', sentences);
+  for (const key of ['actions', 'deadlines', 'documents', 'contacts']) {
+    for (const item of a[key]) assert.equal(item.quote, sentences.find((x) => x.n === item.source).text);
+  }
+});
+
+test('Spanish baseline labels quotes as original text instead of translating', () => {
+  const a = extractBaseline(SAMPLES[0].text, 'es');
+  assert.match(a.summary[0].text, /^Este aviso trata de /);
+  for (const act of a.actions) assert.match(act.text, /^[A-ZÁ-Ú][a-zá-ú ]+: «.+»$/);
+  for (const doc of a.documents) assert.match(doc.text, /texto original/);
+});
+
+test('baseline follows a mutated date instead of a stored answer', () => {
+  const mutated = SAMPLES[0].text.replace('Friday, August 13', 'Monday, September 20');
+  const a = extractBaseline(mutated, 'en');
+  const dl = a.deadlines.find((d) => d.kind === 'deadline');
+  assert.match(dl.text, /September 20/);
+  assert.ok(!a.deadlines.some((d) => /August 13/.test(d.text)));
+});
+
+test('baseline follows a mutated contact instead of a stored answer', () => {
+  const mutated = SAMPLES[1].text.replace('555-555-0123', '555-555-0177');
+  const a = extractBaseline(mutated, 'en');
+  assert.ok(a.contacts.some((c) => c.text.includes('555-555-0177')));
+  assert.ok(!a.contacts.some((c) => c.text.includes('0123')));
+});
+
+test('removing the only contact makes the contact flag appear', () => {
+  const lines = SAMPLES[2].text.split('\n').filter((l) => !l.includes('@'));
+  assert.ok(detectMissingInfo(lines.join('\n')).includes('contact'));
+});
+
+test('adding a fee removes the cost flag', () => {
+  const t = `${SAMPLES[3].text}\nThe workshop fee is $5.`;
+  assert.ok(!detectMissingInfo(t).includes('cost'));
+});
+
+test('the baseline never claims to be a model', () => {
+  const a = extractBaseline(SAMPLES[4].text, 'en');
+  assert.deepEqual(a.modelNotes, []);
+  assert.ok(!JSON.stringify(a).toLowerCase().includes(' ai '));
+});
+
+test('empty text gives an empty analysis', () => {
+  const a = extractBaseline('', 'en');
+  assert.equal(a.summary.length + a.actions.length + a.deadlines.length, 0);
+});
+
+test('syllable counter and grade behave sensibly', () => {
+  assert.equal(countSyllables('cat'), 1);
+  assert.ok(countSyllables('immunization') >= 4);
+  assert.equal(readingGrade('Too short'), null);
+  assert.ok(readingGrade('The cat sat on the mat. The dog ran to the park.') < readingGrade('Pursuant to comprehensive immunization documentation requirements, administrative verification is mandatory.'));
+});

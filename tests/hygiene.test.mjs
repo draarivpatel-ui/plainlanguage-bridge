@@ -1,0 +1,163 @@
+// Repository hygiene. Patterns that would flag this file itself are built from escapes.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TEXT_EXT = new Set(['.mjs', '.js', '.html', '.css', '.md', '.json', '.txt', '.svg', '']);
+
+function walk(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walk(p));
+    else if (TEXT_EXT.has(path.extname(entry.name))) out.push(p);
+  }
+  return out;
+}
+const FILES = walk(ROOT);
+const rel = (p) => path.relative(ROOT, p);
+const read = (p) => fs.readFileSync(p, 'utf8');
+const JS = FILES.filter((p) => rel(p).startsWith('js' + path.sep));
+
+test('the scan covers the source tree', () => {
+  for (const f of ['index.html', 'css/style.css', 'js/app.mjs', 'README.md', 'package.json']) assert.ok(FILES.map(rel).includes(f.split('/').join(path.sep)), f);
+});
+
+test('the dash scanner catches a planted dash (probe)', () => {
+  const DASHES = new RegExp('[' + String.fromCharCode(0x2013) + String.fromCharCode(0x2014) + ']');
+  assert.ok(DASHES.test('a' + String.fromCharCode(0x2014) + 'b'));
+  assert.ok(DASHES.test('a' + String.fromCharCode(0x2013) + 'b'));
+  assert.ok(!DASHES.test('a-b'));
+});
+
+test('zero em dashes and en dashes in any text file', () => {
+  const DASHES = new RegExp('[' + String.fromCharCode(0x2013) + String.fromCharCode(0x2014) + ']');
+  for (const f of FILES) assert.ok(!DASHES.test(read(f)), `${rel(f)} has a dash character`);
+});
+
+test('zero private paths, personal emails or home details', () => {
+  const needles = ['/Us' + 'ers/', 'aariv' + 'patel', 'gm' + 'ail.com', 'Tan' + 'yard', 'prorob' + 'lox', 'devin' + '@'];
+  for (const f of FILES) {
+    const text = read(f);
+    for (const n of needles) assert.ok(!text.includes(n), `${rel(f)} contains a private marker`);
+  }
+});
+
+test('no HTML string sinks in page code', () => {
+  const sinks = ['inner' + 'HTML', 'outer' + 'HTML', 'insertAdjacent' + 'HTML', 'document.' + 'write', 'eval' + '(', 'new Func' + 'tion'];
+  for (const f of [...JS, path.join(ROOT, 'index.html')]) {
+    const text = read(f);
+    for (const s of sinks) assert.ok(!text.includes(s), `${rel(f)} uses ${s}`);
+  }
+});
+
+test('only the adapter calls fetch', () => {
+  for (const f of JS) {
+    if (rel(f).endsWith('ai-adapter.mjs')) continue;
+    assert.ok(!/\bfetch\s*\(/.test(read(f)), `${rel(f)} calls fetch`);
+  }
+});
+
+test('no external URLs in page files', () => {
+  const allowedHosts = new Set(['127.0.0.1', 'localhost']);
+  // Reserved documentation hosts (RFC 2606, RFC 5737) appear only as refused examples in the self-test.
+  const RESERVED_TEST_HOST = /(^|\.)example(\.org)?$|^203\.0\.113\.\d+$/;
+  for (const f of [...JS, path.join(ROOT, 'index.html'), path.join(ROOT, 'css', 'style.css')]) {
+    for (const m of read(f).matchAll(/\bhttps?:\/\/([^/:\s"'`)]+)/g)) assert.ok(allowedHosts.has(m[1]) || m[1].startsWith('$') || RESERVED_TEST_HOST.test(m[1]), `${rel(f)} links to ${m[1]}`);
+  }
+});
+
+test('no imports from outside the repo or from packages', () => {
+  for (const f of JS) {
+    for (const m of read(f).matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) assert.ok(m[1].startsWith('./'), `${rel(f)} imports ${m[1]}`);
+  }
+});
+
+test('the page has a strict CSP with no inline allowances', () => {
+  const html = read(path.join(ROOT, 'index.html'));
+  const csp = /Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /script-src 'self'/);
+  assert.match(csp, /style-src 'self'/);
+  assert.match(csp, /object-src 'none'/);
+  assert.match(csp, /base-uri 'none'/);
+  assert.match(csp, /require-trusted-types-for 'script'/);
+  assert.ok(!/unsafe-inline|unsafe-eval|\*/.test(csp));
+});
+
+test('no inline scripts, inline styles or event handler attributes', () => {
+  const html = read(path.join(ROOT, 'index.html'));
+  for (const m of html.matchAll(/<script\b([^>]*)>/g)) assert.match(m[1], /\bsrc=/);
+  assert.ok(!/<style\b/i.test(html));
+  assert.ok(!/\sstyle=/i.test(html));
+  assert.ok(!/\son[a-z]+=/i.test(html));
+});
+
+test('no web fonts, CDNs or analytics', () => {
+  const all = FILES.filter((f) => !rel(f).startsWith('tests')).map(read).join('\n');
+  for (const n of ['fonts.goo' + 'gleapis', 'cdn.js' + 'delivr', 'unp' + 'kg.com', 'google-an' + 'alytics', 'gta' + 'g(', '@font' + '-face']) assert.ok(!all.includes(n), n);
+});
+
+test('the print sheet is hidden by CSS, not by a permanent aria-hidden', () => {
+  const html = read(path.join(ROOT, 'index.html'));
+  const tag = /<section class="print-sheet"[^>]*>/.exec(html)[0];
+  assert.ok(!/aria-hidden/.test(tag));
+  assert.ok(!/\shidden\b/.test(tag));
+  assert.match(read(path.join(ROOT, 'css', 'style.css')), /@media screen \{\s*\.print-sheet \{ display: none; \}/);
+});
+
+test('package.json has no dependencies', () => {
+  const pkg = JSON.parse(read(path.join(ROOT, 'package.json')));
+  assert.equal(pkg.dependencies, undefined);
+  assert.equal(pkg.devDependencies, undefined);
+  assert.equal(pkg.type, 'module');
+});
+
+test('no stray build output or logs', () => {
+  for (const f of FILES.map(rel)) assert.ok(!/(^|\/)(node_modules|dist|coverage)\//.test(f) && !f.endsWith('.log'), f);
+});
+
+// ---------- colour contrast from the CSS tokens ----------
+
+function tokens() {
+  const css = read(path.join(ROOT, 'css', 'style.css'));
+  const root = /:root\s*\{([^}]+)\}/.exec(css)[1];
+  return Object.fromEntries([...root.matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{6})/g)].map((m) => [m[1], m[2]]));
+}
+function lum(hex) {
+  const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+function ratio(a, b) {
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
+const PAIRS = [
+  ['ink', 'paper'], ['ink', 'surface'], ['ink-2', 'paper'], ['ink-2', 'surface'], ['accent-ink', 'accent'], ['accent', 'surface'],
+  ['accent', 'accent-soft'], ['accent', 'paper'], ['warn-ink', 'warn-bg'], ['bad-ink', 'bad-bg'], ['bad-ink', 'surface'], ['ink', 'mark'],
+  ['ok-ink', 'surface'], ['ink-2', 'warn-bg']
+];
+for (const [fg, bg] of PAIRS) {
+  test(`contrast ${fg} on ${bg} is at least 4.5:1`, () => {
+    const t = tokens();
+    assert.ok(t[fg] && t[bg], `${fg} or ${bg} missing`);
+    const r = ratio(t[fg], t[bg]);
+    assert.ok(r >= 4.5, `${fg} on ${bg} is ${r.toFixed(2)}:1`);
+  });
+}
+
+test('the focus ring has at least 3:1 contrast on the page', () => {
+  const t = tokens();
+  assert.ok(ratio(t.focus, t.paper) >= 3 && ratio(t.focus, t.surface) >= 3);
+});
+
+test('the stylesheet honours reduced motion and visible focus', () => {
+  const css = read(path.join(ROOT, 'css', 'style.css'));
+  assert.match(css, /prefers-reduced-motion: reduce/);
+  assert.match(css, /:focus-visible \{ outline: 3px solid/);
+});

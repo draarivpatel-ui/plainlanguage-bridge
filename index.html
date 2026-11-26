@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:11434 http://localhost:11434; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<title>PlainLanguage Bridge</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/style.css">
+<script type="module" src="js/app.mjs"></script>
+</head>
+<body>
+<a class="skip" href="#notice-input" data-i18n="skip">Skip to the notice</a>
+<p class="boot-notice" id="boot-notice" role="alert">This page needs its local server. In the project folder run: node scripts/serve.mjs, then open http://127.0.0.1:8740/<br>Esta página necesita su servidor local. En la carpeta del proyecto ejecute: node scripts/serve.mjs y abra http://127.0.0.1:8740/</p>
+
+<div class="app" id="app">
+  <header class="masthead">
+    <h1 data-i18n="app.title">PlainLanguage Bridge</h1>
+    <div class="lang-switch" role="group" aria-labelledby="lang-label">
+      <span id="lang-label" class="visually-hidden" data-i18n="lang.label">Language</span>
+      <button type="button" class="seg" id="lang-en" data-lang="en" aria-pressed="true" lang="en">English</button>
+      <button type="button" class="seg" id="lang-es" data-lang="es" aria-pressed="false" lang="es">Español</button>
+    </div>
+  </header>
+
+  <p class="authority" id="authority" role="note" data-i18n="authority">Check the original notice before acting. Simplifications are reading aids, not official district or legal advice.</p>
+
+  <main class="layout">
+   <div class="col col-left">
+    <section class="panel panel-input" aria-labelledby="input-heading">
+      <h2 id="input-heading" data-i18n="input.heading">Notice</h2>
+
+      <div class="sample-row">
+        <label for="sample-select" data-i18n="input.sample">Sample notice</label>
+        <div class="row">
+          <select id="sample-select"></select>
+          <button type="button" class="btn" id="load-sample" data-i18n="input.load">Load sample</button>
+        </div>
+        <button type="button" class="btn btn-quiet" id="privacy-demo" data-i18n="input.privacyDemo">Try the privacy check</button>
+      </div>
+
+      <label class="field-label" for="notice-input" data-i18n="input.label">Paste a public notice</label>
+      <textarea id="notice-input" rows="12" spellcheck="true" aria-describedby="char-count input-error"></textarea>
+      <div class="row row-between">
+        <span id="char-count" class="meta"></span>
+        <button type="button" class="btn btn-quiet" id="clear-input" data-i18n="input.clear">Clear</button>
+      </div>
+
+      <div class="pii" id="pii-panel" hidden>
+        <h3 id="pii-heading" data-i18n="pii.heading">Personal details found</h3>
+        <p class="meta" data-i18n="pii.intro"></p>
+        <ul class="pii-list" id="pii-list"></ul>
+        <button type="button" class="btn btn-warn" id="redact-btn" data-i18n="pii.redact">Redact Detected Personal Details</button>
+      </div>
+      <p class="pii-clean meta" id="pii-clean" hidden></p>
+
+      <fieldset class="engine" id="engine">
+        <legend data-i18n="engine.heading">Reading engine</legend>
+        <label class="choice">
+          <input type="radio" name="mode" value="baseline" checked>
+          <span><strong data-i18n="engine.baseline">Offline Rule-Based Baseline: No AI Model Connected</strong><span class="meta" data-i18n="engine.baseline.note"></span></span>
+        </label>
+        <label class="choice" id="choice-browser">
+          <input type="radio" name="mode" value="browser" id="mode-browser">
+          <span><strong data-i18n="engine.browser">On-device browser AI</strong><span class="meta" data-i18n="engine.browser.note"></span><span class="meta status" id="browser-status"></span></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="mode" value="ollama" id="mode-ollama">
+          <span><strong data-i18n="engine.ollama">Local Ollama model</strong><span class="meta" data-i18n="engine.ollama.note"></span></span>
+        </label>
+        <div class="ollama" id="ollama-fields">
+          <label for="ollama-url" data-i18n="engine.ollama.url">Local address</label>
+          <input type="text" id="ollama-url" value="http://127.0.0.1:11434" inputmode="url" autocomplete="off" spellcheck="false">
+          <label for="ollama-model" data-i18n="engine.ollama.model">Model</label>
+          <div class="row">
+            <select id="ollama-model"></select>
+            <button type="button" class="btn" id="ollama-connect" data-i18n="engine.ollama.connect">Connect Local Model</button>
+          </div>
+          <p class="meta status" id="ollama-status" role="status"></p>
+        </div>
+      </fieldset>
+
+      <p class="error" id="input-error" role="alert"></p>
+      <button type="button" class="btn btn-primary" id="analyze-btn" data-i18n="analyze">Simplify notice</button>
+    </section>
+
+    <section class="panel panel-selftest" aria-labelledby="selftest-heading">
+      <h2 id="selftest-heading" data-i18n="selftest.heading">In-page self-test</h2>
+      <button type="button" class="btn" id="selftest-run" data-i18n="selftest.run">Run self-test</button>
+      <p class="meta" id="selftest-summary" role="status"></p>
+      <ul class="selftest-list" id="selftest-list"></ul>
+    </section>
+   </div>
+   <div class="col col-right">
+    <section class="panel panel-results" aria-labelledby="results-heading" id="results">
+      <h2 id="results-heading" data-i18n="results.heading">Plain-language reading</h2>
+      <div id="results-body"></div>
+    </section>
+
+    <section class="panel panel-source" aria-labelledby="source-heading" id="source-panel" hidden>
+      <h2 id="source-heading" data-i18n="source.heading">Original notice, numbered</h2>
+      <p class="meta" id="source-count"></p>
+      <ol class="source-list" id="source-list"></ol>
+    </section>
+   </div>
+  </main>
+  <p class="visually-hidden" id="announce" role="status" aria-live="polite"></p>
+</div>
+
+<section class="print-sheet" id="print-sheet" aria-label="Printable summary"></section>
+</body>
+</html>
