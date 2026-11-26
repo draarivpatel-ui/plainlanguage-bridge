@@ -10,6 +10,24 @@ The clinic opens at 8:00 a.m. on Saturday, March 22 in the gym.
 For questions, call the Health Office at (555) 555-0142 or email health@example.org.`;
 const S = splitSentences(NOTICE);
 
+function analyzeGroundingText(text, actions = [], documents = []) {
+  const quote = text.slice(0, -1);
+  return verifyAnalysis({
+    summary: [], deadlines: [], contacts: [],
+    actions: actions.map((claim) => ({ text: claim, source: 1, quote })),
+    documents: documents.map((claim) => ({ text: claim, source: 1, quote }))
+  }, splitSentences(text));
+}
+
+function verifiedActionAndDocumentTexts(r) {
+  return [...r.verified.actions.map((x) => x.text), ...r.verified.documents.map((x) => x.text)];
+}
+
+function assertPolarityQuarantines(r, texts) {
+  assert.deepEqual(r.unverified.map((x) => x.text), texts);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+}
+
 test('splits lines into numbered sentences with offsets', () => {
   assert.equal(S.length, 3);
   assert.deepEqual(S.map((s) => s.n), [1, 2, 3]);
@@ -935,4 +953,124 @@ test('canonical modifier synonyms share the source polarity scope', () => {
   assert.deepEqual(r.verified.actions.map((x) => x.text), ['Bring a birth certificate']);
   assert.deepEqual(r.verified.documents.map((x) => x.text), ['Birth certificate']);
   assertPolarityQuarantines(r, ['Bring a voter ID card', 'Voter ID card']);
+});
+
+test('modifier-only overlap never crosses different head nouns', () => {
+  const mixedObjects = 'Do not bring a spare laptop; bring an extra ID card.';
+  let r = analyzeGroundingText(
+    mixedObjects,
+    ['Bring a spare laptop', 'Bring an extra ID card'],
+    ['Spare laptop', 'Extra ID card']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring an extra ID card', 'Extra ID card']);
+  assertPolarityQuarantines(r, ['Bring a spare laptop', 'Spare laptop']);
+
+  const extraId = 'Do not bring an extra ID card; bring one ID card.';
+  r = analyzeGroundingText(
+    extraId,
+    ['Bring one ID card', 'Bring an extra ID card', 'Bring an additional ID card'],
+    ['One ID card', 'Extra ID card', 'Additional ID card', 'Spare ID card']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring one ID card', 'One ID card']);
+  assertPolarityQuarantines(r, [
+    'Bring an extra ID card', 'Bring an additional ID card',
+    'Extra ID card', 'Additional ID card', 'Spare ID card'
+  ]);
+
+  const anyId = 'Do not bring any ID card; bring a birth certificate.';
+  r = analyzeGroundingText(
+    anyId,
+    ['Bring a voter ID card', 'Bring a birth certificate'],
+    ['Voter ID card', 'Birth certificate']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate']);
+  assertPolarityQuarantines(r, ['Bring a voter ID card', 'Voter ID card']);
+
+  const distinct = 'Do not bring a photo ID card, yet bring a voter ID card.';
+  r = analyzeGroundingText(distinct, [], ['Picture ID card', 'Photo ID card', 'Voter ID card']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Voter ID card']);
+  assertPolarityQuarantines(r, ['Picture ID card', 'Photo ID card']);
+
+  const forms = 'Do not bring the medical form; bring the school form.';
+  r = analyzeGroundingText(forms, [], ['Form', 'Medical form', 'School form']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Form', 'School form']);
+  assertPolarityQuarantines(r, ['Medical form']);
+});
+
+test('yet to verb complements are adverbial across subjects and relative clauses', () => {
+  for (const [text, action, document] of [
+    ['Volunteers are not required yet to bring a birth certificate.', 'Bring a birth certificate', 'Birth certificate'],
+    ['You are not required yet to bring the passport you must keep valid.', 'Bring a passport', 'Passport'],
+    ['You are not required yet to bring the passport that must remain valid.', 'Bring the passport', 'Passport'],
+    ['You are not required yet to bring the passport you were issued.', 'Bring the passport', 'Passport'],
+    ['It is not really yet required to bring your ID.', 'Bring your ID', 'ID']
+  ]) {
+    assert.deepEqual(splitClauses(text).map((c) => c.text), [text], text);
+    const r = analyzeGroundingText(text, [action], [document]);
+    assert.deepEqual(verifiedActionAndDocumentTexts(r), [], text);
+    assertPolarityQuarantines(r, [action, document]);
+  }
+
+  const semicolon = 'You are not required yet to bring your passport; a birth certificate is required.';
+  assert.deepEqual(splitClauses(semicolon).map((c) => c.text), ['You are not required yet to bring your passport', 'a birth certificate is required.']);
+  let r = analyzeGroundingText(
+    semicolon,
+    ['Bring your passport', 'Bring a birth certificate'],
+    ['Passport', 'Birth certificate']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate']);
+  assertPolarityQuarantines(r, ['Bring your passport', 'Passport']);
+
+  for (const contrastive of [
+    'A passport is not required yet to qualify a birth certificate is needed.',
+    'A passport is not required yet to qualify you must bring a birth certificate.'
+  ]) {
+    const right = contrastive.slice('A passport is not required yet '.length);
+    assert.deepEqual(splitClauses(contrastive).map((c) => c.text), ['A passport is not required', right], contrastive);
+    r = analyzeGroundingText(
+      contrastive,
+      ['Bring a passport', 'Bring a birth certificate'],
+      ['Passport', 'Birth certificate']
+    );
+    assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate'], contrastive);
+    assertPolarityQuarantines(r, ['Bring a passport', 'Passport']);
+  }
+});
+
+test('contrast boundaries never inherit polarity', () => {
+  assert.deepEqual(instructionPolarity('you need a birth certificate'), { positive: true, negative: false });
+  assert.deepEqual(instructionPolarity('the nurse needs a birth certificate'), { positive: true, negative: false });
+  for (const phrase of [
+    'no need for a birth certificate',
+    'not need a birth certificate',
+    'you do not need a birth certificate',
+    'you need not bring a birth certificate',
+    'the nurse needs no birth certificate'
+  ]) assert.deepEqual(instructionPolarity(phrase), { positive: false, negative: true }, phrase);
+
+  const contrast = 'A passport is not required, yet to qualify you need a birth certificate.';
+  assert.deepEqual(splitClauses(contrast).map((c) => c.text), ['A passport is not required', 'to qualify you need a birth certificate.']);
+  assert.equal(splitClauses(contrast)[1].boundary, 'contrast');
+  let r = analyzeGroundingText(
+    contrast,
+    ['Bring a passport', 'Bring a birth certificate'],
+    ['Passport', 'Birth certificate']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate']);
+  assertPolarityQuarantines(r, ['Bring a passport', 'Passport']);
+
+  const neutralContrast = 'A passport is not required, yet a birth certificate suffices.';
+  assert.equal(splitClauses(neutralContrast)[1].boundary, 'contrast');
+  r = analyzeGroundingText(neutralContrast, [], ['Passport', 'Birth certificate']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Birth certificate']);
+  assertPolarityQuarantines(r, ['Passport']);
+
+  const compound = 'Do not bring the form and the card.';
+  r = analyzeGroundingText(
+    compound,
+    ['Bring the form', 'Bring the card'],
+    ['Form', 'Card']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assertPolarityQuarantines(r, ['Bring the form', 'Bring the card', 'Form', 'Card']);
 });

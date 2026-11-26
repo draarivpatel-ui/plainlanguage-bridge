@@ -111,9 +111,10 @@ const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|ha
 const YET_NEGATION_BEFORE_RE = /(?:\b(?:not|never|no|hardly|scarcely)|n't)\b(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
 const YET_AUXILIARY_BEFORE_RE = /(?:\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would)|n't)(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
 const YET_COMPLETED_PREDICATE_BEFORE_RE = /\b(?:required|needed|necessary|due|mandatory|allowed|submitted|open|ready|available|accepted)\s*$/i;
-const YET_CONTROL_SUBJECT_RE = /\b(?:you|we|they|it|students?|applicants?|families|family|parents?|guardians?|members?|residents?|visitors?|staff|employees?|patients?|everyone|anyone|people|person)\b/i;
 const YET_INFINITIVE_PREDICATE_BEFORE_RE = /\b(?:required|needed|expected|asked|supposed|allowed|permitted|obligated|ready|able|eligible|scheduled)\s*$/i;
-const YET_TO_CONTRAST_CLAUSE_RE = /\b(?:must|should|shall|need\s+to|needs\s+to|have\s+to|has\s+to|will\s+need|is\s+needed|are\s+needed|is\s+required|are\s+required|required|mandatory|prohibited|cannot|can't|do\s+not|don't)\b/i;
+const YET_COMPLEMENT_ACTIONS = '(?:bring|submit|pay|show|carry|provide|present|send|mail|email|return|complete|sign|attend|register|apply|upload|file|deliver|obtain|get|wear|have|use|turn|fill|schedule|call|visit|pick|drop|leave|keep|attach|enclose|include|make|take|hand|give|post|print|read|check|verify|confirm|update|renew|request|report|declare|disclose|list|enter)';
+const YET_COMPLEMENT_ACTION_RE = new RegExp(String.raw`^\s+to\s+${YET_COMPLEMENT_ACTIONS}\b`, 'i');
+const YET_COMPLEMENT_SEQUENCE_RE = new RegExp(String.raw`\byet\s+to\s+${YET_COMPLEMENT_ACTIONS}\b`, 'gi');
 const YET_ADVERBIAL_PREDICATE_RE = /^\s+(?:required|needed|necessary|due|mandatory|allowed|submitted|open|ready|available|accepted|been|to\b)/i;
 
 function looksLikeClause(fragment) {
@@ -134,13 +135,11 @@ function isAdverbialYet(text, segmentStart, matchStart, matchEnd, token) {
   const before = text.slice(segmentStart, matchStart);
   const after = text.slice(matchEnd);
   const rightSegment = after.split(/[;,]/)[0];
-  const rightWithoutRelative = rightSegment.replace(/\b(?:that|which|who|whom|whose)\b.*$/i, '');
   if (!/\w/.test(after)) return true;
   if (YET_NEGATION_BEFORE_RE.test(before)) return true;
   if (/^\s+to\b/i.test(rightSegment)) {
-    return YET_CONTROL_SUBJECT_RE.test(before) &&
-      YET_INFINITIVE_PREDICATE_BEFORE_RE.test(before) &&
-      !YET_TO_CONTRAST_CLAUSE_RE.test(rightWithoutRelative);
+    return YET_INFINITIVE_PREDICATE_BEFORE_RE.test(before) &&
+      YET_COMPLEMENT_ACTION_RE.test(rightSegment);
   }
   if (!YET_ADVERBIAL_PREDICATE_RE.test(after)) return false;
   if (YET_COMPLETED_PREDICATE_BEFORE_RE.test(before)) return false;
@@ -205,15 +204,16 @@ function clauseBoundaryStart(text, segmentStart, matchStart, tokenKind) {
 export function splitClauses(text) {
   if (typeof text !== 'string' || !text) return [];
   const out = [];
-  const pushRange = (start, end) => {
+  const pushRange = (start, end, boundary = null) => {
     let s = start;
     let e = end;
     while (s < e && /\s/.test(text[s])) s += 1;
     while (e > s && /\s/.test(text[e - 1])) e -= 1;
-    if (e > s) out.push({ text: text.slice(s, e), start: s, end: e });
+    if (e > s) out.push({ text: text.slice(s, e), start: s, end: e, boundary });
   };
   let start = 0;
   let scan = 0;
+  let boundary = null;
   while (scan < text.length) {
     const m = nextClauseBoundary(text, scan, start);
     if (!m) break;
@@ -230,11 +230,12 @@ export function splitClauses(text) {
       scan = m.end;
       continue;
     }
-    pushRange(start, clauseBoundaryStart(text, start, m.index, m.kind));
+    pushRange(start, clauseBoundaryStart(text, start, m.index, m.kind), boundary);
+    boundary = m.kind;
     start = end;
     scan = end;
   }
-  pushRange(start, text.length);
+  pushRange(start, text.length, boundary);
   return out;
 }
 
@@ -567,22 +568,41 @@ function negatedBefore(words, index, stateWord = false) {
     || prev.lastIndexOf('optional') >= Math.max(0, prev.length - 4) || prev.lastIndexOf('opcional') >= Math.max(0, prev.length - 4);
 }
 
+const INSTRUCTION_NEED_WORDS = new Set(['need', 'needs']);
+
+function instructionPolarityAt(words, index) {
+  const w = words[index];
+  if (ACTION_WORDS.has(w) || INSTRUCTION_NEED_WORDS.has(w)) {
+    const needNegatedAfter = INSTRUCTION_NEED_WORDS.has(w) && ['not', 'no', 'never'].includes(words[index + 1]);
+    return negatedBefore(words, index) || needNegatedAfter ? 'negative' : 'positive';
+  }
+  if (NEGATIVE_STATE.has(w)) return 'negative';
+  if (POSITIVE_STATE.has(w)) return negatedBefore(words, index, true) ? 'negative' : 'positive';
+  return null;
+}
+
 export function instructionPolarity(text) {
   const words = wordsOf(text);
   const out = { positive: false, negative: false };
   words.forEach((w, i) => {
-    if (ACTION_WORDS.has(w)) {
-      if (negatedBefore(words, i)) out.negative = true;
-      else out.positive = true;
-    }
-    if (NEGATIVE_STATE.has(w)) out.negative = true;
-    if (POSITIVE_STATE.has(w)) {
-      if (negatedBefore(words, i, true)) out.negative = true;
-      else out.positive = true;
-    }
+    const polarity = instructionPolarityAt(words, i);
+    if (polarity) out[polarity] = true;
   });
   if (EXEMPTION_PHRASE_RE.test(words.join(' '))) out.negative = true;
   return out;
+}
+
+function controlledYetPolarity(text) {
+  YET_COMPLEMENT_SEQUENCE_RE.lastIndex = 0;
+  let m;
+  while ((m = YET_COMPLEMENT_SEQUENCE_RE.exec(text)) !== null) {
+    const before = text.slice(0, m.index);
+    if (!YET_INFINITIVE_PREDICATE_BEFORE_RE.test(before)) continue;
+    const matrix = instructionPolarity(before);
+    if (matrix.negative && !matrix.positive) return 'negative';
+    if (matrix.positive && !matrix.negative) return 'positive';
+  }
+  return null;
 }
 
 const POLARITY_MATCH_STOP = new Set([
@@ -600,6 +620,9 @@ const POLARITY_MATCH_STOP = new Set([
 ]);
 const POLARITY_GENERIC_OBJECT_WORDS = new Set(['application', 'card', 'copy', 'document', 'form', 'id', 'identification', 'paper', 'paperwork', 'record', 'slip',
   'documento', 'formulario', 'solicitud', 'tarjeta']);
+const POLARITY_MODIFIER_WORDS = new Set(['extra', 'photo', 'voter', 'student', 'parent', 'guardian', 'family', 'child', 'staff', 'one', 'two', 'three', 'first',
+  'original', 'signed', 'completed', 'valid', 'current', 'official', 'new', 'old', 'recent', 'blank', 'printed', 'paper', 'digital', 'medical', 'school', 'state',
+  'federal', 'local', 'government']);
 const POLARITY_CONTEXTUAL_MODIFIER_WORDS = new Set(['student', 'students', 'parent', 'parents', 'guardian', 'guardians', 'family', 'families', 'child', 'children', 'staff']);
 const POLARITY_SYNONYM_MAP = new Map([
   ['additional', 'extra'],
@@ -647,20 +670,24 @@ function polarityRelated(claimText, clauseText) {
   const claimWords = polarityContentWords(claimText);
   const clauseWords = polarityContentWords(clauseText);
   const overlap = [...claimWords].filter((w) => clauseWords.has(w));
-  if (!overlap.length) return false;
-  if (overlap.some((w) => !POLARITY_GENERIC_OBJECT_WORDS.has(w))) return true;
-  const claimSpecific = [...claimWords].filter((w) => !POLARITY_GENERIC_OBJECT_WORDS.has(w));
-  const clauseSpecific = [...clauseWords].filter((w) => !POLARITY_GENERIC_OBJECT_WORDS.has(w));
-  if (claimSpecific.length > 0 && clauseSpecific.length > 0) return false;
-  if (overlap.length > 1) return true;
-  return claimWords.size === 1 && clauseWords.size === 1;
+  const objectOverlap = overlap.filter((w) => !POLARITY_MODIFIER_WORDS.has(w));
+  if (!objectOverlap.length) return false;
+  const specificObjectOverlap = objectOverlap.filter((w) => !POLARITY_GENERIC_OBJECT_WORDS.has(w));
+  if (specificObjectOverlap.length > 0) return true;
+  const claimQualifiers = [...claimWords].filter((w) => !POLARITY_GENERIC_OBJECT_WORDS.has(w));
+  const clauseQualifiers = [...clauseWords].filter((w) => !POLARITY_GENERIC_OBJECT_WORDS.has(w));
+  if (claimQualifiers.length > 0 && clauseQualifiers.length > 0) {
+    return claimQualifiers.some((w) => clauseQualifiers.includes(w));
+  }
+  return overlap.length > 1 || (claimWords.size === 1 && clauseWords.size === 1) || clauseQualifiers.length === 0;
 }
 
 function scopedClauses(text) {
   let inherited = null;
   return splitClauses(text).map((c) => {
+    if (c.boundary === 'contrast') inherited = null;
     const raw = instructionPolarity(c.text);
-    const own = raw.negative && !raw.positive ? 'negative' : raw.positive && !raw.negative ? 'positive' : null;
+    const own = controlledYetPolarity(c.text) || (raw.negative && !raw.positive ? 'negative' : raw.positive && !raw.negative ? 'positive' : null);
     const polarity = own || inherited;
     if (own) inherited = own;
     else if (raw.positive && raw.negative) inherited = null;
