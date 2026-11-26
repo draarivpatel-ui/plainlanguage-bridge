@@ -624,6 +624,7 @@ function instructionPolarityAt(words, index) {
 }
 
 const RELATIVE_CLAUSE_MARKER_RE = /\b(?:that|which|who|whom|whose)\b/i;
+const RELATIVE_CLAUSE_SPAN_RE = /\b(?:that|which|who|whom|whose)\b[^.!?\n;,]*/gi;
 
 function instructionPolarityCore(text) {
   const words = wordsOf(text);
@@ -638,12 +639,14 @@ function instructionPolarityCore(text) {
 
 export function instructionPolarity(text) {
   const source = String(text || '');
-  const relMatch = RELATIVE_CLAUSE_MARKER_RE.exec(source);
-  if (relMatch && relMatch.index > 0) {
-    const mainPol = instructionPolarityCore(source.slice(0, relMatch.index));
-    if (mainPol.negative && !mainPol.positive) return mainPol;
-  }
-  return instructionPolarityCore(source);
+  const sentences = splitSentences(source);
+  const scoped = (sentences.length ? sentences.map((s) => s.text) : [source]).map((sentence) => {
+    const relMatch = RELATIVE_CLAUSE_MARKER_RE.exec(sentence);
+    if (!relMatch || relMatch.index <= 0) return sentence;
+    const mainPol = instructionPolarityCore(sentence.slice(0, relMatch.index));
+    return mainPol.negative && !mainPol.positive ? sentence.replace(RELATIVE_CLAUSE_SPAN_RE, '') : sentence;
+  }).join(' ');
+  return instructionPolarityCore(scoped);
 }
 
 function controlledYetPolarity(text) {
@@ -789,9 +792,10 @@ function scopedClauses(text) {
     if (c.boundary === 'contrast') inherited = null;
     const raw = instructionPolarity(c.text);
     const own = controlledYetPolarity(c.text) || (raw.negative && !raw.positive ? 'negative' : raw.positive && !raw.negative ? 'positive' : null);
-    const polarity = own || inherited;
-    if (own) inherited = own;
-    else if (raw.positive && raw.negative) inherited = null;
+    const negativeUnless = c.boundary === 'unless' && inherited === 'negative';
+    const polarity = negativeUnless ? 'negative' : own || inherited;
+    if (!negativeUnless && own) inherited = own;
+    else if (!negativeUnless && raw.positive && raw.negative) inherited = null;
     return { ...c, raw, polarity };
   });
 }

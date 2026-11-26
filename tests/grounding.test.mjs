@@ -1765,6 +1765,93 @@ test('unless conditions inherit a main clause prohibition', () => {
   }
 });
 
+
+test('negative relative clauses do not swallow following sentence polarity', () => {
+  assert.deepEqual(instructionPolarity('A birth certificate is not required. The school that serves you requires a passport.'), { positive: true, negative: true });
+
+  const text = 'Do not submit a consent form to a school that requires payment. Bring a birth certificate.';
+  const sentences = splitSentences(text);
+  const r = verifyAnalysis({
+    summary: [{ text: 'Bring a birth certificate', sources: [1, 2] }],
+    deadlines: [], contacts: [],
+    actions: [{ text: 'Bring a birth certificate', source: 2, quote: 'Bring a birth certificate' }],
+    documents: [{ text: 'Birth certificate', source: 2, quote: 'Bring a birth certificate' }]
+  }, sentences);
+  assert.deepEqual(r.verified.summary.map((x) => x.text), ['Bring a birth certificate']);
+  assert.deepEqual(r.verified.actions.map((x) => x.text), ['Bring a birth certificate']);
+  assert.deepEqual(r.verified.documents.map((x) => x.text), ['Birth certificate']);
+  assert.deepEqual(r.unverified, []);
+  const baseline = extractBaseline(text, 'en', sentences);
+  assert.deepEqual(baseline.documents.map((x) => x.text), ['Birth certificate']);
+  assert.deepEqual(verifyAnalysis(baseline, sentences).verified.documents.map((x) => x.text), ['Birth certificate']);
+
+  const prohibited = 'Do not submit a birth certificate to a school that requires payment.';
+  const quote = prohibited.slice(0, -1);
+  const action = 'Submit a birth certificate to a school that requires payment';
+  const blocked = verifyAnalysis({
+    summary: [{ text: action, sources: [1] }],
+    deadlines: [], contacts: [],
+    actions: [{ text: action, source: 1, quote }],
+    documents: [{ text: 'Birth certificate', source: 1, quote }]
+  }, splitSentences(prohibited));
+  assert.equal(blocked.verified.summary.length, 0);
+  assert.deepEqual(verifiedActionAndDocumentTexts(blocked), []);
+  assert.deepEqual(blocked.unverified.map((x) => [x.section, x.text]), [
+    ['summary', action],
+    ['actions', action],
+    ['documents', 'Birth certificate']
+  ]);
+  assert.ok(blocked.unverified.every((x) => x.reason === 'polarity-conflict'));
+  assert.deepEqual(extractBaseline(prohibited).documents.map((x) => x.text), []);
+});
+
+test('a positive need after unless never overrides a prohibition', () => {
+  const verifyPairs = (text, pairs) => {
+    const quote = text.slice(0, -1);
+    return verifyAnalysis({
+      summary: pairs.map(([action]) => ({ text: action, sources: [1] })),
+      deadlines: [], contacts: [],
+      actions: pairs.map(([action]) => ({ text: action, source: 1, quote })),
+      documents: pairs.map(([, document]) => ({ text: document, source: 1, quote }))
+    }, splitSentences(text));
+  };
+  const expectAllQuarantined = (text, pairs) => {
+    const r = verifyPairs(text, pairs);
+    assert.equal(r.verified.summary.length, 0, text);
+    assert.deepEqual(verifiedActionAndDocumentTexts(r), [], text);
+    assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+      ...pairs.map(([action]) => ['summary', action]),
+      ...pairs.map(([action]) => ['actions', action]),
+      ...pairs.map(([, document]) => ['documents', document])
+    ], text);
+    assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'), text);
+    return r;
+  };
+
+  const need = 'Do not submit the consent form unless you need a birth certificate.';
+  expectAllQuarantined(need, [
+    ['Submit a birth certificate', 'Birth certificate'],
+    ['Submit the consent form', 'Consent form']
+  ]);
+  const baseline = extractBaseline(need);
+  assert.deepEqual(baseline.documents.map((x) => x.text), []);
+  assert.deepEqual(verifyAnalysis(baseline, splitSentences(need)).verified.documents, []);
+
+  expectAllQuarantined('Do not submit the consent form unless a birth certificate is missing.', [
+    ['Submit a birth certificate', 'Birth certificate'],
+    ['Submit the consent form', 'Consent form']
+  ]);
+  expectAllQuarantined('Do not submit the consent form unless you really need a copy.', [
+    ['Submit the consent form', 'Consent form']
+  ]);
+
+  const contrast = 'A passport is not required, yet to qualify you need a birth certificate.';
+  const r = analyzeGroundingText(contrast, ['Bring a birth certificate'], ['Birth certificate'], ['Bring a birth certificate']);
+  assert.deepEqual(r.verified.summary.map((x) => x.text), ['Bring a birth certificate']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate']);
+  assert.deepEqual(r.unverified, []);
+});
+
 test('synonym adjectives before gerund compounds are not plural heads', () => {
   const photographic = 'Do not submit photographic printing forms; submit photos.';
   let r = analyzeGroundingText(
