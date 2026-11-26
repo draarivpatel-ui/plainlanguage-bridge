@@ -132,7 +132,7 @@ function isAdverbialYet(text, segmentStart, matchStart, matchEnd, token) {
   const after = text.slice(matchEnd);
   if (!/\w/.test(after)) return true;
   if (YET_NEGATION_BEFORE_RE.test(before)) return true;
-  if (/^\s+to\b/i.test(after)) return true;
+  if (/^\s+to\b/i.test(after) && !CLAUSE_FINITE_RE.test(after)) return true;
   if (!YET_ADVERBIAL_PREDICATE_RE.test(after)) return false;
   if (YET_COMPLETED_PREDICATE_BEFORE_RE.test(before)) return false;
   return YET_AUXILIARY_BEFORE_RE.test(before);
@@ -355,7 +355,7 @@ const EMAIL_QUESTION_TOPIC_STRIP_RE = new RegExp(
   String.raw`\b(?:questions?|inquir(?:y|ies)|preguntas?|help|info(?:rmation)?)\s+` +
   String.raw`(?:about|regarding|concerning|sobre|on)\s+` +
   EMAIL_QUESTION_TOPIC_MODIFIERS +
-  String.raw`${EMAIL_QUESTION_TOPIC_NOUNS}\b(?:\s+${EMAIL_QUESTION_TOPIC_SECOND_NOUNS}\b|(?:${EMAIL_QUESTION_COORDINATED_TOPIC}(?!\s+(?:attached|enclosed|as\s+a?\s*pdfs?)\b)))?`,
+  String.raw`${EMAIL_QUESTION_TOPIC_NOUNS}\b(?:\s+${EMAIL_QUESTION_TOPIC_SECOND_NOUNS}\b|(?:${EMAIL_QUESTION_COORDINATED_TOPIC}(?!\s+(?:attached|enclosed|as\s+a?\s*pdfs?)\b)))?(?:\s+as\s+a?\s*pdfs?)?`,
   'gi'
 );
 
@@ -584,6 +584,8 @@ const POLARITY_MATCH_STOP = new Set([
   'was', 'we', 'were', 'will', 'with', 'would', 'you', 'your', 'yours', 'student', 'students', 'family', 'families', 'parent', 'parents', 'guardian',
   'guardians', 'child', 'children', 'people', 'person', 'staff', 'online', 'today', 'need', 'needs',
   'yet', 'really', 'quite', 'still', 'even', 'just', 'already', 'currently', 'officially', 'actually', 'truly', 'fully',
+  'any', 'all', 'every', 'each', 'either', 'neither', 'some', 'other', 'another', 'such', 'additional', 'extra',
+  'cualquier', 'cualesquiera', 'ningun', 'ninguno', 'ninguna', 'todo', 'todos', 'toda', 'todas',
   'al', 'con', 'de', 'del', 'el', 'en', 'es', 'esta', 'estan', 'este', 'hacer', 'hasta', 'la', 'las', 'los', 'mi', 'no', 'o', 'para', 'pero',
   'por', 'que', 'se', 'sin', 'son', 'su', 'sus', 'tu', 'tus', 'un', 'una', 'usted', 'ustedes', 'y'
 ]);

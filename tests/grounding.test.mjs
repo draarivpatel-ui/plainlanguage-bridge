@@ -691,3 +691,92 @@ test('student and parent ID objects stay distinct across sibling clauses', () =>
     assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'), text);
   }
 });
+
+test('finite clause after not yet infinitive splits contrastively', () => {
+  const infinitive = 'You are not required yet to bring your passport.';
+  assert.deepEqual(splitClauses(infinitive).map((c) => c.text), [infinitive]);
+  let quote = infinitive.slice(0, -1);
+  let r = verifyAnalysis({
+    summary: [], deadlines: [], contacts: [],
+    actions: [{ text: 'Bring your passport', source: 1, quote }],
+    documents: [{ text: 'Passport', source: 1, quote }]
+  }, splitSentences(infinitive));
+  assert.deepEqual([...r.verified.actions, ...r.verified.documents], []);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring your passport', 'Passport']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  const finite = 'A passport is not required yet to qualify you must bring a birth certificate.';
+  assert.deepEqual(splitClauses(finite).map((c) => c.text), ['A passport is not required', 'to qualify you must bring a birth certificate.']);
+  quote = finite.slice(0, -1);
+  r = verifyAnalysis({
+    summary: [], deadlines: [], contacts: [],
+    actions: ['Bring a passport', 'Bring a birth certificate'].map((claim) => ({ text: claim, source: 1, quote })),
+    documents: ['Passport', 'Birth certificate'].map((claim) => ({ text: claim, source: 1, quote }))
+  }, splitSentences(finite));
+  assert.deepEqual([...r.verified.actions.map((x) => x.text), ...r.verified.documents.map((x) => x.text)], ['Bring a birth certificate', 'Birth certificate']);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring a passport', 'Passport']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+});
+
+test('question topic format qualifiers do not become email attachments', () => {
+  const cases = [
+    ['Email admissions@school.edu with questions about the schedule as a PDF.', 'Email your forms to admissions@school.edu', false],
+    ['Email admissions@school.edu with questions about transcripts.', 'Email your transcript as a PDF to admissions@school.edu', false],
+    ['Email admissions@school.edu with questions about registration and forms attached.', 'Email your forms to admissions@school.edu', true],
+    ['Email your transcript as a PDF to admissions@school.edu.', 'Email your transcript as a PDF to admissions@school.edu', true]
+  ];
+  for (const [source, claim, submission] of cases) {
+    const quote = source.slice(0, -1);
+    const r = verifyAnalysis({
+      summary: [], deadlines: [], documents: [], contacts: [],
+      actions: [{ text: claim, source: 1, quote }]
+    }, splitSentences(source));
+    if (submission) {
+      assert.deepEqual(r.verified.actions.map((x) => x.text), [claim], source);
+      assert.equal(r.unverified.length, 0, source);
+    } else {
+      assert.equal(r.verified.actions.length, 0, source);
+      assert.equal(r.unverified.length, 1, source);
+      assert.equal(r.unverified[0].reason, 'token-not-in-source', source);
+      assert.equal(r.unverified[0].token?.kind, 'email-context', source);
+    }
+  }
+});
+
+test('universal quantifiers do not count as specific polarity modifiers', () => {
+  const anyId = 'Do not bring any ID card; bring a birth certificate.';
+  let quote = anyId.slice(0, -1);
+  let r = verifyAnalysis({
+    summary: [], deadlines: [], contacts: [],
+    actions: ['Bring a voter ID card', 'Bring a birth certificate'].map((claim) => ({ text: claim, source: 1, quote })),
+    documents: ['Voter ID card', 'Birth certificate'].map((claim) => ({ text: claim, source: 1, quote }))
+  }, splitSentences(anyId));
+  assert.deepEqual(r.verified.actions.map((x) => x.text), ['Bring a birth certificate']);
+  assert.deepEqual(r.verified.documents.map((x) => x.text), ['Birth certificate']);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring a voter ID card', 'Voter ID card']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  const distinct = 'Do not bring a photo ID card, yet bring a voter ID card.';
+  quote = distinct.slice(0, -1);
+  r = verifyAnalysis({
+    summary: [], deadlines: [], contacts: [],
+    actions: ['Bring a photo ID card', 'Bring a voter ID card'].map((claim) => ({ text: claim, source: 1, quote })),
+    documents: ['Photo ID card', 'Voter ID card'].map((claim) => ({ text: claim, source: 1, quote }))
+  }, splitSentences(distinct));
+  assert.deepEqual(r.verified.actions.map((x) => x.text), ['Bring a voter ID card']);
+  assert.deepEqual(r.verified.documents.map((x) => x.text), ['Voter ID card']);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring a photo ID card', 'Photo ID card']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  const adverbial = 'It is not really yet required to bring your ID.';
+  quote = adverbial.slice(0, -1);
+  assert.deepEqual(splitClauses(adverbial).map((c) => c.text), [adverbial]);
+  r = verifyAnalysis({
+    summary: [], deadlines: [], contacts: [],
+    actions: [{ text: 'Bring your ID', source: 1, quote }],
+    documents: [{ text: 'ID', source: 1, quote }]
+  }, splitSentences(adverbial));
+  assert.deepEqual([...r.verified.actions, ...r.verified.documents], []);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring your ID', 'ID']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+});
