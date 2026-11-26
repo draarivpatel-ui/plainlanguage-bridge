@@ -108,8 +108,10 @@ const CLAUSE_CONTRAST = String.raw`(?:but|however|while|although|though|except|p
 const CLAUSE_YET = String.raw`[,;]?\s*\byet\b`;
 const CLAUSE_BOUNDARY_RE = new RegExp(String.raw`${CLAUSE_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'i');
 const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would|due|required|prohibited|closes?|opens?|ends?|starts?|begins?)\b/i;
-const YET_NEGATION_BEFORE_RE = /(?:\b(?:not|never|no|hardly|scarcely)|n't)\b(?:\s+\w+){0,3}\s*$/i;
-const YET_ADVERBIAL_PREDICATE_RE = /^\s+(?:required|needed|necessary|due|mandatory|open|ready|available|accepted|to\b)/i;
+const YET_NEGATION_BEFORE_RE = /(?:\b(?:not|never|no|hardly|scarcely)|n't)\b(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
+const YET_AUXILIARY_BEFORE_RE = /(?:\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would)|n't)(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
+const YET_COMPLETED_PREDICATE_BEFORE_RE = /\b(?:required|needed|necessary|due|mandatory|allowed|submitted|open|ready|available|accepted)\s*$/i;
+const YET_ADVERBIAL_PREDICATE_RE = /^\s+(?:required|needed|necessary|due|mandatory|allowed|submitted|open|ready|available|accepted|been|to\b)/i;
 
 function looksLikeClause(fragment) {
   const cleaned = String(fragment || '').replace(/\bdue\s+to\b/ig, ' ').replace(/\bopen flames\b/ig, ' ');
@@ -124,10 +126,15 @@ function clauseBoundaryKind(token) {
   return t === 'and' ? 'and' : 'contrast';
 }
 
-function isAdverbialYet(text, segmentStart, matchStart, matchEnd) {
+function isAdverbialYet(text, segmentStart, matchStart, matchEnd, token) {
+  if (/^[,;]/.test(token)) return false;
   const before = text.slice(segmentStart, matchStart);
   const after = text.slice(matchEnd);
-  return YET_NEGATION_BEFORE_RE.test(before) || YET_ADVERBIAL_PREDICATE_RE.test(after);
+  if (!/\w/.test(after)) return true;
+  if (YET_NEGATION_BEFORE_RE.test(before)) return true;
+  if (!YET_ADVERBIAL_PREDICATE_RE.test(after)) return false;
+  if (YET_COMPLETED_PREDICATE_BEFORE_RE.test(before)) return false;
+  return YET_AUXILIARY_BEFORE_RE.test(before);
 }
 
 function nextClauseBoundary(text, from, segmentStart) {
@@ -138,7 +145,7 @@ function nextClauseBoundary(text, from, segmentStart) {
     const index = scan + m.index;
     const end = index + m[0].length;
     const kind = clauseBoundaryKind(m[0]);
-    if (kind !== 'yet' || !isAdverbialYet(text, segmentStart, index, end)) {
+    if (kind !== 'yet' || !isAdverbialYet(text, segmentStart, index, end, m[0])) {
       return { index, end, kind: kind === 'yet' ? 'contrast' : kind };
     }
     scan = end;
@@ -329,14 +336,24 @@ const EMAIL_INQUIRY_RE = /\b(?:for\s+questions|with\s+questions|questions?|help(
 const EMAIL_STRONG_SUBMISSION_RE = /\b(?:submit|turn\s+in|return|deliver|apply|register|entregar|enviar|envie|registrar|inscribirse)\b/;
 const EMAIL_SEND_RE = /\b(?:send|email|mail)\b/;
 const EMAIL_SUBMISSION_OBJECT_RE = /\b(?:applications?|registrations?|forms?|submissions?|documents?|paperwork|permission|solicitud|solicitudes|formularios?|documentos?|registros?)\b/;
-const EMAIL_ATTACHMENT_DIRECTIVE_RE = /\b(?:attach(?:ed|ing)?|enclos(?:e|ed|ing)|as\s+a?\s*pdfs?)\b/i;
+const EMAIL_ATTACHMENT_OBJECT = String.raw`(?:applications?|registrations?|forms?|submissions?|documents?|paperwork|files?|pdfs?|cop(?:y|ies)|records?)`;
+const EMAIL_ATTACHMENT_DIRECTIVE_RE = new RegExp(
+  String.raw`\b(?:attach(?:ing)?|enclos(?:e|ing))\s+(?:the\s+|your\s+|completed\s+|signed\s+)?${EMAIL_ATTACHMENT_OBJECT}\b` +
+  String.raw`|\b${EMAIL_ATTACHMENT_OBJECT}\s+(?:attached|enclosed)\b` +
+  String.raw`|\b(?:attached|enclosed)\s+as\s+a?\s*pdfs?\b`,
+  'i'
+);
 const EMAIL_QUESTION_TOPIC_FIRST_NOUNS = String.raw`(?:applications?|registrations?|enrollments?|submissions?|permits?|clinics?|forms?|documents?|packets?|paperwork|solicitud|solicitudes|formularios?|documentos?)`;
 const EMAIL_QUESTION_TOPIC_SECOND_NOUNS = String.raw`(?:forms?|documents?|packets?|paperwork|process(?:es)?|requirements?|formularios?|documentos?)`;
+const EMAIL_QUESTION_TOPIC_EXTRA_NOUNS = String.raw`(?:schedules?|calendar|fees?|payments?|billing|dates?|deadlines?)`;
+const EMAIL_QUESTION_TOPIC_NOUNS = String.raw`(?:${EMAIL_QUESTION_TOPIC_FIRST_NOUNS}|${EMAIL_QUESTION_TOPIC_SECOND_NOUNS}|${EMAIL_QUESTION_TOPIC_EXTRA_NOUNS})`;
+const EMAIL_QUESTION_TOPIC_MODIFIERS = String.raw`(?:(?:the|your|this|these|attached|enclosed|updated|new|la|las|el|los)\s+)*`;
+const EMAIL_QUESTION_COORDINATED_TOPIC = String.raw`(?:\s+(?:and|or|y|o)\s+(?:(?:the|your|this|these|attached|enclosed)\s+)?${EMAIL_QUESTION_TOPIC_NOUNS}\b(?:\s+${EMAIL_QUESTION_TOPIC_SECOND_NOUNS}\b)?)`;
 const EMAIL_QUESTION_TOPIC_STRIP_RE = new RegExp(
   String.raw`\b(?:questions?|inquir(?:y|ies)|preguntas?|help|info(?:rmation)?)\s+` +
   String.raw`(?:about|regarding|concerning|sobre|on)\s+` +
-  String.raw`(?:the\s+|your\s+|this\s+|these\s+|la\s+|las\s+|el\s+|los\s+)?` +
-  String.raw`${EMAIL_QUESTION_TOPIC_FIRST_NOUNS}\b(?:\s+${EMAIL_QUESTION_TOPIC_SECOND_NOUNS}\b)?`,
+  EMAIL_QUESTION_TOPIC_MODIFIERS +
+  String.raw`${EMAIL_QUESTION_TOPIC_NOUNS}\b(?:\s+${EMAIL_QUESTION_TOPIC_SECOND_NOUNS}\b|(?:${EMAIL_QUESTION_COORDINATED_TOPIC}(?!\s+(?:attached|enclosed|as\s+a?\s*pdfs?)\b)))?`,
   'gi'
 );
 
@@ -564,11 +581,13 @@ const POLARITY_MATCH_STOP = new Set([
   'please', 'shall', 'should', 'than', 'that', 'the', 'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'through', 'to', 'until',
   'was', 'we', 'were', 'will', 'with', 'would', 'you', 'your', 'yours', 'student', 'students', 'family', 'families', 'parent', 'parents', 'guardian',
   'guardians', 'child', 'children', 'people', 'person', 'staff', 'online', 'today', 'need', 'needs',
+  'yet', 'really', 'quite', 'still', 'even', 'just', 'already', 'currently', 'officially', 'actually', 'truly', 'fully',
   'al', 'con', 'de', 'del', 'el', 'en', 'es', 'esta', 'estan', 'este', 'hacer', 'hasta', 'la', 'las', 'los', 'mi', 'no', 'o', 'para', 'pero',
   'por', 'que', 'se', 'sin', 'son', 'su', 'sus', 'tu', 'tus', 'un', 'una', 'usted', 'ustedes', 'y'
 ]);
 const POLARITY_GENERIC_OBJECT_WORDS = new Set(['application', 'card', 'copy', 'document', 'form', 'id', 'identification', 'paper', 'paperwork', 'record', 'slip',
   'documento', 'formulario', 'solicitud', 'tarjeta']);
+const POLARITY_CONTEXTUAL_MODIFIER_WORDS = new Set(['student', 'students', 'parent', 'parents', 'guardian', 'guardians', 'family', 'families', 'child', 'children', 'staff']);
 
 function polarityWordKey(w) {
   if (w.length > 4 && w.endsWith('ies')) return `${w.slice(0, -3)}y`;
@@ -577,7 +596,12 @@ function polarityWordKey(w) {
 }
 
 function polarityContentWords(text) {
-  return new Set(wordsOf(text).map(polarityWordKey).filter((w) => w.length > 2 && !POLARITY_MATCH_STOP.has(w)));
+  const words = wordsOf(text).map(polarityWordKey);
+  return new Set(words.filter((w, i) => {
+    if ((w.length > 2 || w === 'id') && !POLARITY_MATCH_STOP.has(w)) return true;
+    if (!POLARITY_CONTEXTUAL_MODIFIER_WORDS.has(w)) return false;
+    return Boolean(words[i + 1] && POLARITY_GENERIC_OBJECT_WORDS.has(words[i + 1]));
+  }));
 }
 
 function polarityRelated(claimText, clauseText) {

@@ -554,3 +554,96 @@ test('hour-only ISO timezone offsets stay atomic', () => {
   assert.equal(r.unverified[0].reason, 'token-not-in-source');
   assert.deepEqual(r.unverified[0].token, { kind: 'date', value: '2026-03-04T09:00+04:00' });
 });
+
+
+test('yet cannot borrow negation across contrastive clause boundaries', () => {
+  const cases = [
+    ['A passport is not required, yet a birth certificate is required.', ['Bring a birth certificate', 'Birth certificate'], ['Bring a passport', 'Passport']],
+    ['A passport is not required; yet a birth certificate is required.', ['Bring a birth certificate', 'Birth certificate'], ['Bring a passport', 'Passport']],
+    ['A passport is not required yet a birth certificate is required.', ['Bring a birth certificate', 'Birth certificate'], ['Bring a passport', 'Passport']],
+    ['A passport is required yet a birth certificate is not required.', ['Bring a passport', 'Passport'], ['Bring a birth certificate', 'Birth certificate']],
+    ['A passport is required, yet a birth certificate is not required.', ['Bring a passport', 'Passport'], ['Bring a birth certificate', 'Birth certificate']]
+  ];
+  for (const [text, verified, quarantined] of cases) {
+    const quote = text.slice(0, -1);
+    const analysis = {
+      summary: [], deadlines: [], contacts: [],
+      actions: ['Bring a passport', 'Bring a birth certificate'].map((claim) => ({ text: claim, source: 1, quote })),
+      documents: ['Passport', 'Birth certificate'].map((claim) => ({ text: claim, source: 1, quote }))
+    };
+    const r = verifyAnalysis(analysis, splitSentences(text));
+    assert.deepEqual([...r.verified.actions.map((x) => x.text), ...r.verified.documents.map((x) => x.text)], verified, text);
+    assert.deepEqual(r.unverified.map((x) => x.text), quarantined, text);
+    assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'), text);
+  }
+});
+
+test('negated adverbial yet quarantines short document objects too', () => {
+  const cases = [
+    ['You are not quite yet required to bring your passport.', 'Bring your passport', 'Passport'],
+    ['You have not yet been required to submit a birth certificate.', 'Submit a birth certificate', 'Birth certificate'],
+    ['It is not really yet required to bring your ID.', 'Bring your ID', 'ID']
+  ];
+  for (const [text, action, document] of cases) {
+    const quote = text.slice(0, -1);
+    assert.deepEqual(splitClauses(text).map((c) => c.text), [text], text);
+    const analysis = {
+      summary: [], deadlines: [], contacts: [],
+      actions: [{ text: action, source: 1, quote }],
+      documents: [{ text: document, source: 1, quote }]
+    };
+    const r = verifyAnalysis(analysis, splitSentences(text));
+    assert.equal(r.verified.actions.length, 0, text);
+    assert.equal(r.verified.documents.length, 0, text);
+    assert.deepEqual(r.unverified.map((x) => x.text), [action, document], text);
+    assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'), text);
+  }
+});
+
+test('email question topics and attachment directives distinguish inquiries from submissions', () => {
+  const cases = [
+    ['Email admissions@school.edu with questions about the attached schedule.', 'Email your forms to admissions@school.edu', false],
+    ['Email admissions@school.edu with questions about registration and forms.', 'Email your forms to admissions@school.edu', false],
+    ['Email admissions@school.edu with questions about registration and forms attached.', 'Email your forms to admissions@school.edu', true],
+    ['Email billing@clinic.org with questions about payment or fees.', 'Email your forms to billing@clinic.org', false],
+    ['Email admissions@school.edu with completed forms attached.', 'Email your forms to admissions@school.edu', true],
+    ['Email your registration forms to admissions@school.edu.', 'Email your registration forms to admissions@school.edu', true]
+  ];
+  for (const [source, claim, submission] of cases) {
+    const quote = source.slice(0, -1);
+    const analysis = {
+      summary: [], deadlines: [], documents: [], contacts: [],
+      actions: [{ text: claim, source: 1, quote }]
+    };
+    const r = verifyAnalysis(analysis, splitSentences(source));
+    if (submission) {
+      assert.deepEqual(r.verified.actions.map((x) => x.text), [claim], source);
+      assert.equal(r.unverified.length, 0, source);
+    } else {
+      assert.equal(r.verified.actions.length, 0, source);
+      assert.equal(r.unverified.length, 1, source);
+      assert.equal(r.unverified[0].reason, 'token-not-in-source', source);
+      assert.equal(r.unverified[0].token?.kind, 'email-context', source);
+    }
+  }
+});
+
+test('student and parent ID objects stay distinct across sibling clauses', () => {
+  for (const text of [
+    'Do not bring your student ID; bring your parent ID.',
+    'Do not bring your student ID, yet bring your parent ID.'
+  ]) {
+    assert.equal(splitClauses(text).length, 2, text);
+    const quote = text.slice(0, -1);
+    const analysis = {
+      summary: [], deadlines: [], contacts: [],
+      actions: ['Bring your student ID', 'Bring your parent ID'].map((claim) => ({ text: claim, source: 1, quote })),
+      documents: ['Student ID', 'Parent ID'].map((claim) => ({ text: claim, source: 1, quote }))
+    };
+    const r = verifyAnalysis(analysis, splitSentences(text));
+    assert.deepEqual(r.verified.actions.map((x) => x.text), ['Bring your parent ID'], text);
+    assert.deepEqual(r.verified.documents.map((x) => x.text), ['Parent ID'], text);
+    assert.deepEqual(r.unverified.map((x) => x.text), ['Bring your student ID', 'Student ID'], text);
+    assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'), text);
+  }
+});
