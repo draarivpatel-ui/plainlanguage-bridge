@@ -162,11 +162,13 @@ function fakeGroundingProbeScript() {
       { text: 'Visit example.school/forma.', source: 4, quote: 'Register at example.school/FormA' },
       { text: 'Submit the application to office@example.org.', source: 5, quote: 'for questions, email the help desk' },
       { text: 'Submit the application by email.', source: 5, quote: 'for questions, email the help desk' },
-      { text: 'Bring your medical card.', source: 6, quote: 'Do not bring the signed consent form and medical card' }
+      { text: 'Email the help desk with your questions and application.', source: 5, quote: 'for questions, email the help desk' },
+      { text: 'Bring your medical card.', source: 6, quote: 'Do not bring the signed consent form and medical card' },
+      { text: 'Bring your birth certificate.', source: 8, quote: 'No birth certificate is required' }
     ],
     deadlines: [
-      { text: 'The session is at 2026-03-05T09:00.', date: '2026-03-05T09:00', source: 3, quote: 'The first session is 2026-03-04T09:00' },
-      { text: 'The first session is at 2026-03-04T09:00.', date: '2026-03-04T09:00', source: 3, quote: 'The first session is 2026-03-04T09:00' }
+      { text: 'The session is at 2026-03-05T09:00Z.', date: '2026-03-05T09:00Z', source: 3, quote: 'The first session is 2026-03-04T09:00Z' },
+      { text: 'The first session is at 2026-03-04T09:00Z.', date: '2026-03-04T09:00Z', source: 3, quote: 'The first session is 2026-03-04T09:00Z' }
     ],
     documents: [{ text: 'Signed consent form', source: 6, quote: 'Do not bring the signed consent form' }],
     contacts: [],
@@ -488,7 +490,7 @@ async function main() {
     // closing and workshop end times stay plain dates, not submission deadlines.
     await pickSample('');
     await click('#clear-input');
-    await typeInto('#notice-input', 'Do not bring the signed consent form. The counseling office closes at 5:00 p.m. on Friday, August 8. The workshop ends at 4:00 p.m. on Saturday, August 9. Bring your student card.');
+    await typeInto('#notice-input', 'Do not bring the signed consent form but bring your student card. The counseling office closes at 5:00 p.m. on Friday, August 8. The workshop ends at 4:00 p.m. on Saturday, August 9.');
     await analyze();
     const cautionDom = await cdp.eval(`(() => ({
       labels: [...document.querySelectorAll('.check-item label')].map((e) => e.textContent),
@@ -507,15 +509,18 @@ async function main() {
     const printDocuments = cautionDom.printBlocks.find((x) => x.heading === STRINGS.en['documents.heading']);
     check('prohibited document has zero screen Documents checkbox rows', !screenDocuments || !/signed consent form/i.test(screenDocuments.text), screenDocuments ? screenDocuments.text : 'no documents section');
     check('prohibited document has zero print Documents checkbox rows', (!printDocuments || !/signed consent form/i.test(printDocuments.text)) && !cautionDom.printChecks.some((x) => /signed consent form/i.test(x)), printDocuments ? printDocuments.text : 'no documents block');
+    check('comma-less but keeps Student card in screen and print Documents while excluding Signed consent form',
+      Boolean(screenDocuments && printDocuments) && /student card/i.test(screenDocuments.text) && /student card/i.test(printDocuments.text) && !/signed consent form/i.test(screenDocuments.text) && !/signed consent form/i.test(printDocuments.text),
+      JSON.stringify({ screen: screenDocuments?.text || '', print: printDocuments?.text || '' }));
     check('office closing and workshop end times are not submission deadlines', cautionDom.deadlineKindCount === 0 && cautionDom.dateKindCount >= 2, JSON.stringify({ deadlines: cautionDom.deadlineKindCount, dates: cautionDom.dateKindCount }));
 
     await click('#clear-input');
-    await typeInto('#notice-input', 'The office closes August 8 and registration forms are due August 11.');
+    await typeInto('#notice-input', 'Although the office closes August 8, registration forms are due August 11.');
     await analyze();
     const multiDateDom = await cdp.eval(`[...document.querySelectorAll('#results-body .out-section')].filter((e) => e.querySelector('h4')?.textContent === ${JSON.stringify(STRINGS.en['deadlines.heading'])}).flatMap((e) => [...e.querySelectorAll('li')].map((li) => ({ kind: li.querySelector('.kind')?.className || '', text: li.querySelector('.out-text')?.textContent || li.textContent })))`);
     const aug8Row = multiDateDom.find((x) => x.text.startsWith('August 8:'));
     const aug11Row = multiDateDom.find((x) => x.text.startsWith('August 11:'));
-    check('multi-date sentence labels only the registration date as the deadline', aug8Row?.kind.includes('kind-date') && aug11Row?.kind.includes('kind-deadline'), JSON.stringify(multiDateDom));
+    check('concessive although office closure is a date and only registration is the deadline', aug8Row?.kind.includes('kind-date') && aug11Row?.kind.includes('kind-deadline'), JSON.stringify(multiDateDom));
 
     // Flood sample: missing deadline and contact.
     await pickSample('flood-prep');
@@ -703,20 +708,24 @@ async function main() {
     await click('#mode-browser');
     await typeInto('#notice-input', `No passport is required, but bring your student card.
 You don't need to sign the consent form.
-The first session is 2026-03-04T09:00 and the second session is 2026-04-05T10:00.
+The first session is 2026-03-04T09:00Z and the second session is 2026-04-05T10:00Z.
 Register at example.school/FormA.
 Submit online; for questions, email the help desk at office@example.org.
 Do not bring the signed consent form and medical card.
-Bring your student card.`);
+Bring your student card.
+No birth certificate is required but bring your student card.`);
     await analyze();
     const groundingProbe = await cdp.eval(`(() => ({
       unverified: document.querySelectorAll('#unverified-panel li').length,
       quarantine: document.getElementById('unverified-panel')?.textContent || '',
       verifiedText: [...document.querySelectorAll('#results-body .out-block:not(.block-missing)')].map((e) => e.textContent).join(' ')
     }))()`);
-    check('[mocked model] clause-scoped exemptions quarantine conflicts while the local control remains verified', groundingProbe.unverified === 8 && /Bring your passport/.test(groundingProbe.quarantine) && /Sign the consent form/.test(groundingProbe.quarantine) && /Bring your student card/.test(groundingProbe.verifiedText) && !/Bring your passport|Sign the consent form/.test(groundingProbe.verifiedText), `${groundingProbe.unverified} quarantined`);
-    check('[mocked model] atomic ISO datetime and wrong-case URL path are quarantined', /2026-03-05T09:00/.test(groundingProbe.quarantine) && /2026-03-04T09:00/.test(groundingProbe.verifiedText) && /example\.school\/forma/.test(groundingProbe.quarantine) && !/2026-03-05T09:00|example\.school\/forma/.test(groundingProbe.verifiedText));
+    check('[mocked model] clause-scoped exemptions quarantine conflicts while the local control remains verified', groundingProbe.unverified === 10 && /Bring your passport/.test(groundingProbe.quarantine) && /Sign the consent form/.test(groundingProbe.quarantine) && /Bring your student card/.test(groundingProbe.verifiedText) && !/Bring your passport|Sign the consent form/.test(groundingProbe.verifiedText), `${groundingProbe.unverified} quarantined`);
+    check('[mocked model] atomic ISO datetime and wrong-case URL path are quarantined', /2026-03-05T09:00Z/.test(groundingProbe.quarantine) && /2026-03-04T09:00Z/.test(groundingProbe.verifiedText) && /example\.school\/forma/.test(groundingProbe.quarantine) && !/2026-03-05T09:00Z|example\.school\/forma/.test(groundingProbe.verifiedText));
+    check('[mocked model] timezone ISO datetime cannot borrow a day from another source datetime', /2026-03-05T09:00Z/.test(groundingProbe.quarantine) && !/2026-03-05T09:00Z/.test(groundingProbe.verifiedText));
     check('[mocked model] questions-only email cannot become a submission inbox', /Submit the application to office@example\.org/.test(groundingProbe.quarantine) && /Submit the application by email/.test(groundingProbe.quarantine) && !/Submit the application to office@example\.org|Submit the application by email/.test(groundingProbe.verifiedText));
+    check('[mocked model] mixed questions and application email claim is quarantined', /Email the help desk with your questions and application/.test(groundingProbe.quarantine) && !/Email the help desk with your questions and application/.test(groundingProbe.verifiedText));
+    check('[mocked model] comma-less but birth certificate exemption is quarantined', /Bring your birth certificate/.test(groundingProbe.quarantine) && !/Bring your birth certificate/.test(groundingProbe.verifiedText));
     check('[mocked model] inherited negation and prohibited documents stay out of verified results', /Bring your medical card/.test(groundingProbe.quarantine) && /Signed consent form/.test(groundingProbe.quarantine) && !/Bring your medical card|Signed consent form/.test(groundingProbe.verifiedText));
     await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: groundingProbeId });
 
@@ -775,6 +784,10 @@ Bring your student card.`);
     check('Chrome exited with status 0', chrome && chrome.exitCode === 0, `exit ${chrome && chrome.exitCode}, signal ${chrome && chrome.signalCode}`);
     check('the temp profile was removed', !fs.existsSync(tmpRoot));
   }
+  const readmeText = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+  const mockedCountMatch = /(\d+) checks marked `\[mocked model\]`/.exec(readmeText);
+  const mockedCount = results.filter((r) => r.name.includes('[mocked model]')).length;
+  check('README mocked-model count matches live execution', mockedCountMatch && Number(mockedCountMatch[1]) === mockedCount, `README ${mockedCountMatch ? mockedCountMatch[1] : 'missing'}, live ${mockedCount}`);
   const passed = results.filter((r) => r.ok).length;
   console.log(`\nbrowser audit: ${passed}/${results.length} checks passed`);
   process.exit(failures ? 1 : 0);

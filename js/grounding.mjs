@@ -104,29 +104,57 @@ export function splitSentences(text) {
   return out;
 }
 
-const CLAUSE_SPLIT_RE = /;|,\s+(?:but|however|while|although|except|pero|sin\s+embargo)(?:\s*,)?\s+|\s+and\s+/gi;
-const CLAUSE_ANY_BOUNDARY_RE = /;|,\s+(?:but|however|while|although|except|pero|sin\s+embargo)(?:\s*,)?\s+|\s+and\s+/i;
+const CLAUSE_CONTRAST = String.raw`(?:but|however|while|although|though|except|yet|pero|sin\s+embargo|aunque)`;
+const CLAUSE_SPLIT_RE = new RegExp(String.raw`;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'gi');
+const CLAUSE_ANY_BOUNDARY_RE = new RegExp(String.raw`;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'i');
 const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would|due|required|prohibited|closes?|opens?|ends?|starts?|begins?)\b/i;
 
 function looksLikeClause(fragment) {
-  const cleaned = String(fragment || '').replace(/\bopen flames\b/ig, ' ');
+  const cleaned = String(fragment || '').replace(/\bdue\s+to\b/ig, ' ').replace(/\bopen flames\b/ig, ' ');
   const words = wordsOf(cleaned);
   return CLAUSE_FINITE_RE.test(cleaned) || words.some((w) => ACTION_WORDS.has(w) || NEGATIVE_STATE.has(w) || POSITIVE_STATE.has(w));
 }
 
+function rightClauseFragment(text, from) {
+  const rest = text.slice(from);
+  const next = CLAUSE_ANY_BOUNDARY_RE.exec(rest);
+  return next ? rest.slice(0, next.index) : rest;
+}
+
 function isAndClauseBoundary(text, segmentStart, matchStart, matchEnd) {
   const left = text.slice(segmentStart, matchStart);
-  const rest = text.slice(matchEnd);
-  const next = CLAUSE_ANY_BOUNDARY_RE.exec(rest);
-  const right = next ? rest.slice(0, next.index) : rest;
+  const right = rightClauseFragment(text, matchEnd);
   return looksLikeClause(left) && looksLikeClause(right);
+}
+
+function isCommaClauseBoundary(text, segmentStart, matchStart, matchEnd) {
+  const left = text.slice(segmentStart, matchStart);
+  const right = rightClauseFragment(text, matchEnd);
+  return looksLikeClause(left) && looksLikeClause(right);
+}
+
+function clauseBoundaryEnd(text, from) {
+  let end = from;
+  while (end < text.length && /\s/.test(text[end])) end += 1;
+  if (text[end] === ',') {
+    end += 1;
+    while (end < text.length && /\s/.test(text[end])) end += 1;
+  }
+  return end;
+}
+
+function clauseBoundaryStart(text, segmentStart, matchStart, tokenKind) {
+  if (tokenKind !== 'and' && tokenKind !== 'contrast') return matchStart;
+  let i = matchStart - 1;
+  while (i >= segmentStart && /\s/.test(text[i])) i -= 1;
+  return i >= segmentStart && (text[i] === ',' || text[i] === ';') ? i : matchStart;
 }
 
 // Split one sentence into local instruction clauses, keeping offsets into the original text. The
 // boundary list is deliberately small: these are the places where a prohibition or contact purpose
-// may not borrow meaning from the neighbouring clause. A bare "and" is a boundary only when both
-// sides are clause-like, so coordinated objects such as "a research plan and a signed checklist"
-// remain governed by the same verb.
+// may not borrow meaning from the neighbouring clause. Contrastive connectors count with or without
+// a comma. A bare "and" or comma is a boundary only when both sides are clause-like, so coordinated
+// objects such as "a research plan and a signed checklist" remain governed by the same verb.
 export function splitClauses(text) {
   if (typeof text !== 'string' || !text) return [];
   const out = [];
@@ -141,9 +169,14 @@ export function splitClauses(text) {
   CLAUSE_SPLIT_RE.lastIndex = 0;
   let m;
   while ((m = CLAUSE_SPLIT_RE.exec(text)) !== null) {
-    if (/^\s+and\s+$/i.test(m[0]) && !isAndClauseBoundary(text, start, m.index, m.index + m[0].length)) continue;
-    pushRange(start, m.index);
-    start = m.index + m[0].length;
+    const token = m[0].toLowerCase().replace(/\s+/g, ' ');
+    const kind = token === ';' || token === ',' ? token : token === 'and' ? 'and' : 'contrast';
+    const end = clauseBoundaryEnd(text, m.index + m[0].length);
+    if (kind === 'and' && !isAndClauseBoundary(text, start, m.index, end)) continue;
+    if (kind === ',' && !isCommaClauseBoundary(text, start, m.index, end)) continue;
+    if ((kind === 'and' || kind === 'contrast') && !text.slice(start, m.index).trim()) continue;
+    pushRange(start, clauseBoundaryStart(text, start, m.index, kind));
+    start = end;
   }
   pushRange(start, text.length);
   return out;
@@ -248,6 +281,7 @@ function sourceProfile(text) {
     urls: new Set(t.urls),
     amounts: new Set(t.amounts),
     fullDates: extractFullDateKeys(text),
+    isoDateParts: extractIsoDatePartKeys(text),
     low
   };
 }
@@ -255,13 +289,14 @@ function sourceProfile(text) {
 const EMAIL_INQUIRY_RE = /\b(?:for\s+questions|with\s+questions|questions?|help(?:\s+desk)?|inquir(?:y|ies)|information|info|para\s+preguntas|preguntas?|ayuda)\b/;
 const EMAIL_STRONG_SUBMISSION_RE = /\b(?:submit|turn\s+in|return|deliver|apply|register|entregar|enviar|envie|registrar|inscribirse)\b/;
 const EMAIL_SEND_RE = /\b(?:send|email|mail)\b/;
-const EMAIL_SUBMISSION_OBJECT_RE = /\b(?:applications?|registrations?|forms?|documents?|paperwork|permission|solicitud|solicitudes|formularios?|documentos?|registros?)\b/;
+const EMAIL_SUBMISSION_OBJECT_RE = /\b(?:applications?|registrations?|forms?|submissions?|documents?|paperwork|permission|solicitud|solicitudes|formularios?|documentos?|registros?)\b/;
+const EMAIL_QUESTION_TOPIC_RE = /\b(?:questions?|preguntas?)\s+(?:about|regarding|concerning|sobre)\s+(?:the\s+|your\s+|la\s+|las\s+|el\s+|los\s+)?(?:applications?|forms?|submissions?|documents?|paperwork|solicitud|solicitudes|formularios?|documentos?)\b/;
 
 function emailContextAt(text, at) {
   const piece = clauseAt(String(text || ''), at).text;
   const low = stripAccents(piece.toLowerCase());
   const strong = EMAIL_STRONG_SUBMISSION_RE.test(low);
-  const sendWithObject = EMAIL_SEND_RE.test(low) && EMAIL_SUBMISSION_OBJECT_RE.test(low);
+  const sendWithObject = EMAIL_SEND_RE.test(low) && EMAIL_SUBMISSION_OBJECT_RE.test(low) && !EMAIL_QUESTION_TOPIC_RE.test(low);
   return {
     submission: strong || sendWithObject,
     inquiry: EMAIL_INQUIRY_RE.test(low)
@@ -274,7 +309,7 @@ function emailContext(text, email) {
 }
 
 function emailSubmissionUse(use) {
-  return use.submission && !use.inquiry;
+  return use.submission;
 }
 
 const EMAIL_WORD_RE = /\b(?:e-?mail)\b/gi;
@@ -328,11 +363,47 @@ const FULL_PAIR_EN = new RegExp(String.raw`\b${MONTH_WORD}\.?\s+(\d{1,2})(?:st|n
 const FULL_PAIR_ES = new RegExp(String.raw`\b(\d{1,2})\s+de\s+${MONTH_WORD}\s+de\s+(\d{4})\b`, 'g');
 const FULL_PAIR_NUM = /\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/g;
 const FULL_PAIR_ISO = /\b(\d{4})-(\d{2})-(\d{2})\b(?![tT:\w-])/g;
-const FULL_ISO_DATETIME = /\b(\d{4})-(\d{2})-(\d{2})[tT](\d{2}):(\d{2})(?::(\d{2}))?\b(?![:\w+-]|\.(?=\d))/g;
+const FULL_ISO_DATETIME = /\b(\d{4})-(\d{2})-(\d{2})[tT](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?([zZ]|[+-]\d{2}:?\d{2})?\b(?![:\w+-]|\.(?=\d))/g;
+const ISO_DATETIME_DATE_RE = /\b(\d{4})-(\d{2})-(\d{2})(?=[tT]\d{2}:\d{2})/g;
 
 function fullYear(y) {
   const n = Number(y);
   return n < 100 ? 2000 + n : n;
+}
+
+function validIsoZone(zone) {
+  if (!zone) return true;
+  if (/^[zZ]$/.test(zone)) return true;
+  const compact = zone.replace(':', '');
+  const hour = Number(compact.slice(1, 3));
+  const minute = Number(compact.slice(3, 5));
+  return hour <= 14 && minute <= 59 && (hour < 14 || minute === 0);
+}
+
+function isoZoneKey(zone) {
+  if (!zone) return '';
+  if (/^[zZ]$/.test(zone)) return 'Z';
+  const compact = zone.replace(':', '');
+  return `${compact.slice(0, 3)}:${compact.slice(3, 5)}`;
+}
+
+function isoDateTimeKey(match) {
+  const [, year, month, day, hour, minute, second, fraction, zone] = match;
+  const valid = Number(month) >= 1 && Number(month) <= 12 && Number(day) >= 1 && Number(day) <= 31
+    && Number(hour) <= 23 && Number(minute) <= 59 && (second === undefined || Number(second) <= 59) && validIsoZone(zone);
+  if (!valid) return null;
+  return `${year}-${month}-${day}T${hour}:${minute}${second === undefined ? '' : `:${second}`}${fraction || ''}${isoZoneKey(zone)}`;
+}
+
+function extractIsoDatePartKeys(text) {
+  const out = new Set();
+  if (typeof text !== 'string') return out;
+  const low = stripAccents(text.toLowerCase());
+  for (const m of low.matchAll(FULL_PAIR_ISO)) out.add(`${m[1]}-${m[2]}-${m[3]}`);
+  for (const m of low.matchAll(ISO_DATETIME_DATE_RE)) {
+    if (Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= 31) out.add(`${m[1]}-${m[2]}-${m[3]}`);
+  }
+  return out;
 }
 
 // Complete month, day and year triples. A year may not be borrowed from elsewhere in the passage.
@@ -348,10 +419,8 @@ export function extractFullDateKeys(text) {
   for (const m of low.matchAll(FULL_PAIR_NUM)) add(Number(m[1]) - 1, Number(m[2]), m[3]);
   for (const m of low.matchAll(FULL_PAIR_ISO)) add(Number(m[2]) - 1, Number(m[3]), m[1]);
   for (const m of low.matchAll(FULL_ISO_DATETIME)) {
-    const [, year, month, day, hour, minute, second] = m;
-    const valid = Number(month) >= 1 && Number(month) <= 12 && Number(day) >= 1 && Number(day) <= 31
-      && Number(hour) <= 23 && Number(minute) <= 59 && (second === undefined || Number(second) <= 59);
-    if (valid) out.add(`${year}-${month}-${day}T${hour}:${minute}${second === undefined ? '' : `:${second}`}`);
+    const key = isoDateTimeKey(m);
+    if (key) out.add(key);
   }
   return out;
 }
@@ -372,6 +441,9 @@ export function findUnsupportedToken(claimText, citedText) {
   const srcFullDates = src.fullDates;
   for (const key of extractFullDateKeys(claimText)) {
     if (!srcFullDates.has(key)) return { kind: 'date', value: key };
+  }
+  for (const key of extractIsoDatePartKeys(claimText)) {
+    if (!src.isoDateParts.has(key)) return { kind: 'date', value: key };
   }
   for (const n of claim.numbers) if (!src.numbers.has(n)) return { kind: 'number', value: n };
   for (const m of claim.months) if (!src.months.has(m)) return { kind: 'month', value: MONTHS_EN[m] };

@@ -266,6 +266,23 @@ test('each date in a multi-date sentence is scored against its own local clause'
   assert.equal(aug11.kind, 'deadline');
 });
 
+test('a concessive although office-closure clause is never the deadline', () => {
+  const text = 'Although the office closes August 8, registration forms are due August 11.';
+  assert.equal(isDeadlineForDate(text, 'August 8'), false);
+  assert.equal(isDeadlineForDate(text, 'August 11'), true);
+  const a = extractBaseline(text, 'en');
+  assert.equal(a.deadlines.filter((d) => d.kind === 'deadline').length, 1);
+  assert.equal(a.deadlines.find((d) => /August 8/.test(d.date)).kind, 'date');
+  assert.equal(a.deadlines.find((d) => /August 11/.test(d.date)).kind, 'deadline');
+});
+
+test('comma-less but keeps the allowed document and drops the prohibited one', () => {
+  const a = extractBaseline('Do not bring the signed consent form but bring your student card.', 'en');
+  assert.equal(a.documents.length, 1);
+  assert.equal(a.documents[0].text, 'Student card');
+  assert.equal(/signed consent form/i.test(a.documents[0].text), false);
+});
+
 test('coordinated objects remain under one submission verb for deadline classification', () => {
   const a = extractBaseline('Students must submit a research plan and a signed student checklist to their science teacher by Monday, November 30.', 'en');
   assert.equal(a.deadlines.length, 1);

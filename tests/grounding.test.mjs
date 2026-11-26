@@ -380,3 +380,41 @@ test('complete ISO datetimes are atomic and cannot recombine parts of two dateti
   assert.equal(findUnsupportedToken('The session is 2026-03-04T09:00:30.', withSeconds), null);
   assert.equal(findUnsupportedToken('The session is 2026-03-04T09:00.', withSeconds).kind, 'date');
 });
+
+test('contrastive clause connectors split with or without commas', () => {
+  for (const word of ['but', 'however', 'while', 'although', 'though', 'except', 'yet', 'pero', 'sin embargo', 'aunque']) {
+    for (const comma of ['', ',']) {
+      const text = `No birth certificate is required${comma} ${word} bring your student card`;
+      assert.deepEqual(splitClauses(text).map((c) => c.text), ['No birth certificate is required', 'bring your student card'], `${word} with comma ${JSON.stringify(comma)}`);
+    }
+  }
+
+  const sentences = splitSentences('No birth certificate is required but bring your student card.');
+  assert.equal(verifyClaim({ text: 'Bring your birth certificate.', source: 1, quote: 'No birth certificate is required' }, sentences).reason, 'polarity-conflict');
+  assert.equal(verifyClaim({ text: 'Bring your student card.', source: 1, quote: 'bring your student card' }, sentences).ok, true);
+});
+
+test('mixed questions and application email claims are quarantined', () => {
+  const source = 'Submit online; for questions, email the help desk at office@example.org.';
+  for (const object of ['application', 'form', 'submission']) {
+    assert.equal(findUnsupportedToken(`Email the help desk with your questions and ${object}.`, source).kind, 'email-context', object);
+  }
+  assert.equal(findUnsupportedToken('Email office@example.org with your questions and application.', source).kind, 'email-context');
+  assert.equal(findUnsupportedToken('Email the help desk with questions about the application.', source), null);
+  assert.equal(findUnsupportedToken('Submit the application to admissions@example.org.', 'Submit the application to admissions@example.org.'), null);
+});
+
+test('ISO datetime fractions and timezone suffixes stay atomic', () => {
+  const source = 'The first session is 2026-03-04T09:00Z and the second session is 2026-04-05T10:00Z.';
+  assert.equal(findUnsupportedToken('The session is 2026-03-04T09:00Z.', source), null);
+  for (const claim of ['The session is 2026-03-05T09:00Z.', 'The session is 2026-03-05T09:00:00+00:00.']) {
+    assert.equal(findUnsupportedToken(claim, source).kind, 'date', claim);
+  }
+
+  const precise = 'The session is 2026-03-04T09:00:30.125+05:30.';
+  assert.deepEqual([...extractFullDateKeys(precise)], ['2026-03-04T09:00:30.125+05:30']);
+  assert.equal(findUnsupportedToken('The session is 2026-03-04T09:00:30.125+05:30.', precise), null);
+  assert.equal(findUnsupportedToken('The session is 2026-03-04t09:00:30.125+05:30.', precise), null);
+  assert.equal(findUnsupportedToken('The session is 2026-03-04T09:00:30.126+05:30.', precise).kind, 'date');
+  assert.equal(findUnsupportedToken('The session is 2026-03-05T09:00:30.125+05:30.', precise).kind, 'date');
+});
