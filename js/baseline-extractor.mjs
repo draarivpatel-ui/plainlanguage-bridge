@@ -60,13 +60,13 @@ function officeName(sentence) {
 const GLOSSARY = [
   [/\bpursuant to\b/gi, 'under'], [/\bno later than\b/gi, 'by'], [/\bprior to\b/gi, 'before'], [/\bin lieu of\b/gi, 'instead of'],
   [/\bin accordance with\b/gi, 'following'], [/\bregarding\b/gi, 'about'], [/\bapproximately\b/gi, 'about'], [/\bcommence\b/gi, 'start'],
-  [/\butilize\b/gi, 'use'], [/\bobtain\b/gi, 'get'], [/\badditional\b/gi, 'more'], [/\bassistance\b/gi, 'help'],
+  [/\butilize\b/gi, 'use'], [/\bobtain\b/gi, 'get'], [/\badditional\b/gi, 'more'],
   [/\binclement weather conditions\b/gi, 'bad weather'], [/\binclement weather\b/gi, 'bad weather'], [/\banticipated\b/gi, 'expected'],
   [/\bare encouraged to\b/gi, 'should'], [/\bare urged to\b/gi, 'should'], [/\bensure\b/gi, 'make sure'], [/\bmay be directed to\b/gi, 'can go to'],
-  [/\bis determined by\b/gi, 'depends on'], [/\bremain in effect\b/gi, 'still count'], [/\bpermitted\b/gi, 'allowed'], [/\bprohibited\b/gi, 'not allowed'],
-  [/\bdocumentation\b/gi, 'papers'], [/\bsubmit\b/gi, 'turn in'], [/\bdue to\b/gi, 'because of'], [/\bregularly scheduled\b/gi, 'usual'],
+  [/\bremain in effect\b/gi, 'still count'], [/\bpermitted\b/gi, 'allowed'], [/\bprohibited\b/gi, 'not allowed'],
+  [/\bdocumentation\b/gi, 'papers'], [/\bsubmit\b/gi, 'turn in'], [/(?<!\b(?:is|are|be|was|were|being)\s)\bdue to\b/gi, 'because of'], [/\bregularly scheduled\b/gi, 'usual'],
   [/\bindividuals\b/gi, 'people'], [/\brequires\b/gi, 'needs'], [/\brequired\b/gi, 'needed'], [/\brequire\b/gi, 'need'], [/\bnotify\b/gi, 'tell'],
-  [/\bparticipants\b/gi, 'people taking part'], [/\bdeparting for\b/gi, 'leaving for'], [/\bverify\b/gi, 'check'], [/\bexperimentation\b/gi, 'experiments'],
+  [/\bdeparting for\b/gi, 'leaving for'], [/\bverify\b/gi, 'check'],
   [/\boperate on\b/gi, 'run on'], [/\bthe first day of classes\b/gi, 'the first day of school']
 ];
 

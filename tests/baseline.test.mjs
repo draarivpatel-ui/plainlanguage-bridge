@@ -177,3 +177,9 @@ test('no topic line when no topic is detected', () => {
   const a = extractBaseline('Please bring a pencil to the meeting on March 3.', 'en');
   assert.ok(!a.summary.some((l) => /talks about/.test(l.text)));
 });
+
+test('"due to" becomes "because of" only in its causal sense', () => {
+  assert.equal(simplifySentence('Due to bad roads, buses run late.'), 'Because of bad roads, buses run late.');
+  assert.equal(simplifySentence('The form is due to the counseling office by Friday.'), 'The form is due to the counseling office by Friday.');
+  assert.equal(simplifySentence('All forms are due to the coordinator on Friday.'), 'All forms are due to the coordinator on Friday.');
+});
