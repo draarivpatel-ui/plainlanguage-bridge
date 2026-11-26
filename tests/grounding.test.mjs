@@ -207,7 +207,7 @@ test('every quarantine reason is a known code', () => {
 const CLINIC = 'The district will hold a free immunization clinic for students in grades 6 through 12 on Wednesday, August 4, from 8:00 a.m. to 1:00 p.m.';
 
 test('a recombined date is caught even when its month and number both appear', () => {
-  assert.deepEqual(findUnsupportedToken('The clinic is on August 12.', CLINIC), { kind: 'date', value: 'august 12' });
+  assert.deepEqual(findUnsupportedToken('The clinic is on August 12.', CLINIC), { kind: 'date', value: 'August 12' });
 });
 
 test('the real date pair passes in English, Spanish and numeric form', () => {

@@ -224,7 +224,7 @@ export function findUnsupportedToken(claimText, citedText) {
   for (const pair of extractDatePairs(claimText)) {
     if (!srcPairs.has(pair)) {
       const [mo, day] = pair.split('-').map(Number);
-      return { kind: 'date', value: `${MONTHS_EN[mo]} ${day}` };
+      return { kind: 'date', value: `${MONTHS_EN[mo].charAt(0).toUpperCase()}${MONTHS_EN[mo].slice(1)} ${day}` };
     }
   }
   return null;
