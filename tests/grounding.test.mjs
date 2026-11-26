@@ -2281,3 +2281,91 @@ test('complement clauses carry directive polarity instead of becoming relatives'
   assertSummaryAndActionVerify(verifySummaryAndAction('Sign the form.', 'Make sure you sign the form.'));
   assertSummaryAndActionVerify(verifySummaryAndAction('Sign the form.', 'Make sure the form is signed.'));
 });
+
+test('complement wrappers strip only at the start of a clause', () => {
+  const source = 'Do not sign the form.';
+  for (const claim of [
+    'Sign the form to confirm that you did not enroll.',
+    'Bring ID to make sure you did not miss the deadline.',
+    'Sign the form so you can confirm that you did not enroll.'
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+
+  for (const claim of [
+    'Make sure you do not sign the form.',
+    'Please ensure that you do not sign the form.',
+    'You should confirm that you do not sign the form.'
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction(source, claim));
+});
+
+test('semicolons are hard walls between conditional branches', () => {
+  const source = 'Bring a passport if you do not bring ID; if you bring ID, do not bring a passport.';
+  const clauses = splitClauses(source);
+  assert.deepEqual(clauses.map((c) => [c.text, c.segmentId]), [
+    ['Bring a passport', 0],
+    ['you do not bring ID', 0],
+    ['you bring ID', 1],
+    ['do not bring a passport.', 1]
+  ]);
+  assert.equal(clauses[2].segmentBoundary, ';');
+
+  for (const claim of [
+    'Bring a passport if you bring ID.',
+    'Do not bring a passport if you do not bring ID.'
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+
+  for (const claim of [
+    'Do not bring a passport if you bring ID.',
+    'Bring a passport if you do not bring ID.',
+    'If you bring ID, do not bring a passport.'
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction(source, claim));
+});
+
+test('competing conditional branches require distinctive condition tokens', () => {
+  const source = 'Bring a passport if your application is approved; do not bring a passport if your application is denied.';
+  for (const claim of [
+    'Bring a passport if your application is denied.',
+    'Do not bring a passport if your application is approved.'
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+
+  for (const claim of [
+    'Bring a passport if your application is approved.',
+    'Do not bring a passport if your application is denied.'
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction(source, claim));
+
+  const nestedSource = 'Bring a passport if your application is approved for enrollment; do not bring a passport if your application is approved.';
+  assertSummaryAndActionReason(verifySummaryAndAction(nestedSource, 'Bring a passport if your application is approved.'), 'polarity-conflict');
+  assertSummaryAndActionVerify(verifySummaryAndAction('Bring a passport if you bring a valid photo ID.', 'Bring a passport if you bring ID.'));
+});
+
+test('conditional negation uses the matrix clause and compares relative clauses', () => {
+  const source = 'Do not bring a passport unless you have ID that is not expired.';
+  for (const claim of [
+    'Do not bring a passport unless you do not have ID.',
+    'Do not bring a passport unless you have ID that is expired.'
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+  assertSummaryAndActionReason(verifySummaryAndAction(
+    'Do not bring a passport unless you have ID that is expired.',
+    'Do not bring a passport unless you have ID that is not expired.'
+  ), 'polarity-conflict');
+
+  for (const claim of [
+    'Do not bring a passport unless you have ID that is not expired.',
+    'Do not bring a passport unless you have ID.'
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction(source, claim));
+});
+
+test('stopword-only conditions fall back to normalized raw condition text', () => {
+  for (const text of [
+    'Bring a passport if you can.',
+    'Bring a passport if needed.',
+    'Bring a passport if so.',
+    'Bring a passport if not.',
+    'Bring a passport if you must.'
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction(text, text));
+
+  for (const [source, claim] of [
+    ['Bring a passport if you can.', 'Bring a passport if you cannot.'],
+    ['Bring a passport if you must.', 'Bring a passport if you can.'],
+    ['Bring a passport if so.', 'Bring a passport if not.']
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+});

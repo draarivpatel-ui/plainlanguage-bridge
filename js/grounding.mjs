@@ -173,6 +173,7 @@ function protectedClauseBoundary(text, index, end, kind) {
   const [coreStart, coreEnd] = boundaryCoreRange(text, index, end, kind);
   const spans = protectedTokenSpans(text);
   if (spans.some(([start, stop]) => coreStart < stop && coreEnd > start)) return true;
+  if (kind === ';' && insideQuotedText(text, coreStart)) return true;
   if (kind === ',' || kind === ';') return false;
   const before = coreStart > 0 ? text[coreStart - 1] : '';
   const after = coreEnd < text.length ? text[coreEnd] : '';
@@ -234,8 +235,7 @@ function clauseBoundaryStart(text, segmentStart, matchStart, tokenKind) {
 // may not borrow meaning from the neighbouring clause. Contrastive connectors count with or without
 // a comma. A bare "and" or comma is a boundary only when both sides are clause-like, so coordinated
 // objects such as "a research plan and a signed checklist" remain governed by the same verb.
-export function splitClauses(text) {
-  if (typeof text !== 'string' || !text) return [];
+function splitConnectorClauses(text) {
   const out = [];
   const pushRange = (start, end, boundary = null) => {
     let s = start;
@@ -260,7 +260,8 @@ export function splitClauses(text) {
       continue;
     }
     if ((m.kind === 'and' || m.kind === 'contrast') && !text.slice(start, m.index).trim()) {
-      scan = m.end;
+      start = end;
+      scan = end;
       continue;
     }
     pushRange(start, clauseBoundaryStart(text, start, m.index, m.kind), boundary);
@@ -269,6 +270,80 @@ export function splitClauses(text) {
     scan = end;
   }
   pushRange(start, text.length, boundary);
+  return out;
+}
+
+function closingQuoteFor(ch) {
+  if (ch === '“') return '”';
+  if (ch === '‘') return '’';
+  if (ch === '"' || ch === "'") return ch;
+  return null;
+}
+
+function apostropheInsideWord(text, index) {
+  return text[index] === "'" && /[A-Za-z]/.test(text[index - 1] || '') && /[A-Za-z]/.test(text[index + 1] || '');
+}
+
+function insideQuotedText(text, index) {
+  let closing = null;
+  for (let i = 0; i < index; i += 1) {
+    const ch = text[i];
+    if (closing) {
+      if (ch === closing) closing = null;
+      continue;
+    }
+    if (apostropheInsideWord(text, i)) continue;
+    closing = closingQuoteFor(ch);
+  }
+  return Boolean(closing);
+}
+
+function indexInsideSpans(index, spans) {
+  return spans.some(([start, end]) => index >= start && index < end);
+}
+
+function topLevelSemicolonIndexes(text) {
+  const spans = protectedTokenSpans(text);
+  const out = [];
+  let closing = null;
+  for (let i = 0; i < text.length; i += 1) {
+    if (indexInsideSpans(i, spans)) continue;
+    const ch = text[i];
+    if (closing) {
+      if (ch === closing) closing = null;
+      continue;
+    }
+    if (!apostropheInsideWord(text, i)) closing = closingQuoteFor(ch);
+    if (!closing && ch === ';') out.push(i);
+  }
+  return out;
+}
+
+export function splitClauses(text) {
+  if (typeof text !== 'string' || !text) return [];
+  const breaks = topLevelSemicolonIndexes(text);
+  const ranges = [];
+  let rangeStart = 0;
+  for (const index of breaks) {
+    ranges.push([rangeStart, index]);
+    rangeStart = index + 1;
+  }
+  ranges.push([rangeStart, text.length]);
+  const out = [];
+  ranges.forEach(([start, end], segmentId) => {
+    const segmentText = text.slice(start, end);
+    splitConnectorClauses(segmentText).forEach((clause, clauseIndex) => {
+      const segmentBoundary = segmentId > 0 && clauseIndex === 0 ? ';' : null;
+      out.push({
+        ...clause,
+        start: start + clause.start,
+        end: start + clause.end,
+        boundary: clause.boundary || segmentBoundary,
+        segmentId,
+        segmentBoundary
+      });
+    });
+  });
   return out;
 }
 
@@ -746,12 +821,12 @@ function complementPredicateBefore(tokens, index) {
   const w = tokens[end].w;
   const one = tokens[end - 1]?.w;
   const two = tokens[end - 2]?.w;
-  if (w === 'sure' && one === 'make') return { directive: true };
-  if (w === 'sure' && ['be', 'am', 'is', 'are', 'was', 'were'].includes(one)) return { directive: true };
-  if (w === 'mind' && one === 'in' && two === 'keep') return { directive: true };
-  if (w === 'note' && one === 'please') return { directive: true };
-  if (complementLexicalPredicate(tokens, end, COMPLEMENT_DIRECTIVE_WORDS)) return { directive: true };
-  if (complementLexicalPredicate(tokens, end, COMPLEMENT_REPORTING_WORDS)) return { directive: false };
+  if (w === 'sure' && one === 'make') return { directive: true, start: end - 1 };
+  if (w === 'sure' && ['be', 'am', 'is', 'are', 'was', 'were'].includes(one)) return { directive: true, start: end - 1 };
+  if (w === 'mind' && one === 'in' && two === 'keep') return { directive: true, start: end - 2 };
+  if (w === 'note' && one === 'please') return { directive: true, start: end };
+  if (complementLexicalPredicate(tokens, end, COMPLEMENT_DIRECTIVE_WORDS)) return { directive: true, start: end };
+  if (complementLexicalPredicate(tokens, end, COMPLEMENT_REPORTING_WORDS)) return { directive: false, start: end };
   return null;
 }
 
@@ -768,14 +843,37 @@ function finiteClauseStartAt(tokens, start, zeroComplement = false) {
   return false;
 }
 
+const COMPLEMENT_INTRO_PATTERNS = [
+  ['you', 'should'],
+  ['you', 'must'],
+  ['you', 'need', 'to'],
+  ['you', 'have', 'to'],
+  ['you', 'will', 'need', 'to'],
+  ['we', 'should'],
+  ['we', 'must'],
+  ['we', 'need', 'to'],
+  ['we', 'have', 'to']
+];
+
+function complementPrefixAllowed(tokens, predicateStart) {
+  let prefix = tokens.slice(0, predicateStart).map((t) => t.w);
+  if (!prefix.length) return true;
+  if (prefix[0] === 'please') prefix = prefix.slice(1);
+  if (!prefix.length) return true;
+  return COMPLEMENT_INTRO_PATTERNS.some((pattern) => pattern.length === prefix.length
+    && pattern.every((w, index) => prefix[index] === w));
+}
+
 function directiveComplementStart(tokens) {
   for (let i = 0; i < tokens.length; i += 1) {
     if (tokens[i].w === 'that') {
       const predicate = complementPredicateBefore(tokens, i);
-      if (predicate?.directive && finiteClauseStartAt(tokens, i + 1)) return tokens[i + 1].start;
+      if (predicate?.directive && complementPrefixAllowed(tokens, predicate.start)
+        && finiteClauseStartAt(tokens, i + 1)) return tokens[i + 1].start;
     }
     const predicate = complementPredicateBefore(tokens, i);
-    if (predicate?.directive && finiteClauseStartAt(tokens, i, true)) return tokens[i].start;
+    if (predicate?.directive && complementPrefixAllowed(tokens, predicate.start)
+      && finiteClauseStartAt(tokens, i, true)) return tokens[i].start;
   }
   return -1;
 }
@@ -824,7 +922,25 @@ function matrixStateTokenAfter(tokens, start) {
   return -1;
 }
 
-function matrixClauseParts(text) {
+function plausibleRelativeAntecedent(tokens, markerIndex) {
+  if (markerIndex <= 0) return false;
+  const previous = tokens[markerIndex - 1].w;
+  return !EMBEDDED_FINITE_WORDS.has(previous)
+    && !polarityGovernorWord(previous)
+    && !INSTRUCTION_NEED_FUNCTION_WORDS.has(previous)
+    && !COMPLEMENT_DETERMINER_WORDS.has(previous);
+}
+
+function conditionalRelativeSpan(tokens, normalized) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (!RELATIVE_MARKERS.has(tokens[i].w) || complementThatAt(tokens, i) || !explicitRelativeHasPredicate(tokens, i)
+      || !plausibleRelativeAntecedent(tokens, i)) continue;
+    return [tokens[i].start, normalized.length];
+  }
+  return null;
+}
+
+function matrixClauseParts(text, { conditional = false } = {}) {
   const { normalized, tokens } = polarityTokensWithOffsets(text);
   const complementStart = directiveComplementStart(tokens);
   if (complementStart >= 0) return { matrixText: normalized.slice(complementStart), embeddedText: '', complement: true };
@@ -854,14 +970,14 @@ function matrixClauseParts(text) {
       }
     }
   }
+  if (!span && conditional) span = conditionalRelativeSpan(tokens, normalized);
   return {
     matrixText: span ? `${normalized.slice(0, span[0])} ${normalized.slice(span[1])}` : normalized,
     embeddedText: span ? normalized.slice(span[0], span[1]) : ''
   };
 }
 
-function matrixInstructionPolarityCore(text) {
-  const parts = matrixClauseParts(text);
+function matrixInstructionPolarityFromParts(parts) {
   let matrix = instructionPolarityCore(parts.matrixText);
   if (parts.complement && !matrix.positive && !matrix.negative) {
     matrix = conditionalFiniteNegative(parts.matrixText) ? { positive: false, negative: true } : { positive: true, negative: false };
@@ -1045,6 +1161,17 @@ function conditionalFiniteNegative(text) {
   return false;
 }
 
+function conditionalRawTokenList(text) {
+  const surfaces = wordSurfacesOf(text);
+  const tokens = surfaces.map((surface) => polarityWordKey(surface.toLowerCase(), surface));
+  if (tokens[0] === 'if' || tokens[0] === 'unless') tokens.shift();
+  return tokens;
+}
+
+function conditionalExactKey(text) {
+  return conditionalRawTokenList(text).join(' ');
+}
+
 function conditionalContentWords(text) {
   const surfaces = wordSurfacesOf(text);
   const out = new Set();
@@ -1052,7 +1179,26 @@ function conditionalContentWords(text) {
     const w = surface.toLowerCase();
     if (!CONDITIONAL_CONTENT_STOP.has(w)) out.add(polarityWordKey(w, surface));
   }
-  return out;
+  if (out.size) return out;
+  return new Set(conditionalRawTokenList(text));
+}
+
+function conditionalMatchStats(claimText, sourceText) {
+  const claimWords = conditionalContentWords(claimText);
+  const sourceWords = conditionalContentWords(sourceText);
+  const overlap = [...claimWords].filter((w) => sourceWords.has(w)).length;
+  const claimKey = conditionalExactKey(claimText);
+  const sourceKey = conditionalExactKey(sourceText);
+  return {
+    overlap,
+    exact: Boolean(claimKey && claimKey === sourceKey),
+    subset: claimWords.size > 0 && [...claimWords].every((w) => sourceWords.has(w))
+  };
+}
+
+function conditionalConditionAligned(claimText, sourceText) {
+  const stats = conditionalMatchStats(claimText, sourceText);
+  return stats.exact || stats.subset;
 }
 
 function conditionalContentRelated(a, b) {
@@ -1068,11 +1214,13 @@ function scopedClauses(text) {
   return ranges.flatMap((sentence, sentenceIndex) => {
     const clauses = splitClauses(sentence.text).map((c) => {
       const raw = instructionPolarity(c.text);
-      const matrixPolarity = matrixInstructionPolarityCore(c.text);
+      const isCondition = c.boundary === 'if' || c.boundary === 'unless';
+      const matrixParts = matrixClauseParts(c.text, { conditional: isCondition });
+      const matrixPolarity = matrixInstructionPolarityFromParts(matrixParts);
       const matrixRaw = matrixPolarity.matrix;
       const embeddedRaw = matrixPolarity.embedded;
       const localPolarity = controlledYetPolarity(c.text) || singlePolarityValue(matrixRaw) || singlePolarityValue(raw);
-      const isCondition = c.boundary === 'if' || c.boundary === 'unless';
+      const embeddedText = matrixParts.embeddedText.trim();
       return {
         ...c,
         start: sentence.start + c.start,
@@ -1080,24 +1228,32 @@ function scopedClauses(text) {
         raw,
         matrixRaw,
         embeddedRaw,
+        embeddedText,
+        embeddedNegative: isCondition && embeddedText ? conditionalFiniteNegative(embeddedText) : null,
         embeddedPolarity: singlePolarityValue(embeddedRaw),
         localPolarity,
         role: isCondition ? 'condition' : 'main',
         conditionType: isCondition ? c.boundary : null,
-        finiteNegative: isCondition ? conditionalFiniteNegative(c.text) : null,
+        finiteNegative: isCondition ? conditionalFiniteNegative(matrixParts.matrixText) : null,
         sentenceIndex
       };
     });
+    const sameSegment = (a, b) => (a.segmentId ?? 0) === (b.segmentId ?? 0);
     const attachedMainPolarity = (index) => {
-      const before = clauses.slice(0, index).some((c) => c.role === 'main');
-      const indexes = before
-        ? [...Array(index).keys()].reverse()
-        : clauses.slice(index + 1).map((_, offset) => index + 1 + offset);
+      const current = clauses[index];
+      const before = clauses.slice(0, index).some((c) => sameSegment(c, current) && c.role === 'main');
+      const indexes = [];
+      if (before) {
+        for (let i = index - 1; i >= 0 && sameSegment(clauses[i], current); i -= 1) indexes.push(i);
+      } else {
+        for (let i = index + 1; i < clauses.length && sameSegment(clauses[i], current); i += 1) indexes.push(i);
+      }
       for (const i of indexes) if (clauses[i].role === 'main') return clauses[i].localPolarity;
       return null;
     };
     let inherited = null;
     return clauses.map((c, index) => {
+      if (index === 0 || !sameSegment(clauses[index - 1], c)) inherited = null;
       const priorInherited = inherited;
       const own = c.localPolarity;
       const attached = c.role === 'condition' ? attachedMainPolarity(index) : null;
@@ -1133,6 +1289,14 @@ function polarityValuesCompatible(a, b) {
   return !a || !b || a === b;
 }
 
+function polarityValuesOpposite(a, b) {
+  return Boolean(a && b && a !== b);
+}
+
+function clausePolarityValue(clause) {
+  return clause.localPolarity || clause.polarity || null;
+}
+
 function localPolarityCompatible(a, b) {
   return polarityValuesCompatible(a.localPolarity || a.polarity, b.localPolarity || b.polarity);
 }
@@ -1143,12 +1307,16 @@ function supportingRoleMatch(cc, sc) {
     if (sc.conditionType !== cc.conditionType) return false;
     if (cc.finiteNegative !== null && sc.finiteNegative !== null && cc.finiteNegative !== sc.finiteNegative
       && conditionalContentRelated(cc.text, sc.text)) return false;
+    if (!conditionalConditionAligned(cc.text, sc.text)) return false;
   }
   return localPolarityCompatible(cc, sc);
 }
 
 function embeddedPolarityCompatible(a, b) {
-  return !a.embeddedPolarity || !b.embeddedPolarity || a.embeddedPolarity === b.embeddedPolarity;
+  if (a.embeddedPolarity && b.embeddedPolarity && a.embeddedPolarity !== b.embeddedPolarity) return false;
+  if (a.embeddedText && b.embeddedText && a.embeddedNegative !== null && b.embeddedNegative !== null
+    && a.embeddedNegative !== b.embeddedNegative) return false;
+  return true;
 }
 
 function supportingStructuralMatch(cc, sc) {
@@ -1176,7 +1344,7 @@ function andSeparatesConditionalStatements(clauses, index) {
 function conditionalBranchPairs(clauses) {
   const bySentence = new Map();
   for (const clause of clauses) {
-    const key = clause.sentenceIndex ?? 0;
+    const key = `${clause.sentenceIndex ?? 0}:${clause.segmentId ?? 0}`;
     if (!bySentence.has(key)) bySentence.set(key, []);
     bySentence.get(key).push(clause);
   }
@@ -1234,7 +1402,23 @@ function conditionalBranchConflict(claimClauses, sourceClauses) {
   const sourcePairs = conditionalBranchPairs(sourceClauses);
   if (!claimPairs.length || !sourcePairs.length) return false;
   for (const claimPair of claimPairs) {
-    if (sourcePairs.some((sourcePair) => conditionalPairSupports(claimPair, sourcePair))) continue;
+    const claimMainPolarity = clausePolarityValue(claimPair.main);
+    const candidates = sourcePairs.map((sourcePair) => ({
+      sourcePair,
+      stats: conditionalMatchStats(claimPair.condition.text, sourcePair.condition.text),
+      mainRelated: conditionalPartRelated(claimPair.main, sourcePair.main),
+      supported: conditionalPairSupports(claimPair, sourcePair)
+    }));
+    const oppositeToClaim = (candidate) => polarityValuesOpposite(claimMainPolarity, clausePolarityValue(candidate.sourcePair.main));
+    if (candidates.some((candidate) => candidate.mainRelated && candidate.stats.exact && oppositeToClaim(candidate))) return true;
+    const supported = candidates.filter((candidate) => candidate.supported);
+    if (supported.length) {
+      const bestSupportedOverlap = Math.max(...supported.map((candidate) => candidate.stats.overlap));
+      const higherOpposite = candidates.some((candidate) => candidate.mainRelated && !candidate.supported
+        && candidate.stats.overlap > bestSupportedOverlap && oppositeToClaim(candidate));
+      if (!higherOpposite) continue;
+      return true;
+    }
     const partlyRelated = sourcePairs.some((sourcePair) => conditionalPartRelated(claimPair.main, sourcePair.main)
       || conditionalPartRelated(claimPair.condition, sourcePair.condition));
     if (partlyRelated) return true;
