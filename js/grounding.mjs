@@ -132,6 +132,7 @@ function isAdverbialYet(text, segmentStart, matchStart, matchEnd, token) {
   const after = text.slice(matchEnd);
   if (!/\w/.test(after)) return true;
   if (YET_NEGATION_BEFORE_RE.test(before)) return true;
+  if (/^\s+to\b/i.test(after)) return true;
   if (!YET_ADVERBIAL_PREDICATE_RE.test(after)) return false;
   if (YET_COMPLETED_PREDICATE_BEFORE_RE.test(before)) return false;
   return YET_AUXILIARY_BEFORE_RE.test(before);
@@ -335,17 +336,18 @@ function sourceProfile(text) {
 const EMAIL_INQUIRY_RE = /\b(?:for\s+questions|with\s+questions|questions?|help(?:\s+desk)?|inquir(?:y|ies)|information|info|para\s+preguntas|preguntas?|ayuda)\b/;
 const EMAIL_STRONG_SUBMISSION_RE = /\b(?:submit|turn\s+in|return|deliver|apply|register|entregar|enviar|envie|registrar|inscribirse)\b/;
 const EMAIL_SEND_RE = /\b(?:send|email|mail)\b/;
-const EMAIL_SUBMISSION_OBJECT_RE = /\b(?:applications?|registrations?|forms?|submissions?|documents?|paperwork|permission|solicitud|solicitudes|formularios?|documentos?|registros?)\b/;
+const EMAIL_SUBMISSION_OBJECT_RE = /\b(?:applications?|registrations?|forms?|submissions?|documents?|paperwork|permission|transcripts?|solicitud|solicitudes|formularios?|documentos?|registros?)\b/;
 const EMAIL_ATTACHMENT_OBJECT = String.raw`(?:applications?|registrations?|forms?|submissions?|documents?|paperwork|files?|pdfs?|cop(?:y|ies)|records?)`;
 const EMAIL_ATTACHMENT_DIRECTIVE_RE = new RegExp(
   String.raw`\b(?:attach(?:ing)?|enclos(?:e|ing))\s+(?:the\s+|your\s+|completed\s+|signed\s+)?${EMAIL_ATTACHMENT_OBJECT}\b` +
   String.raw`|\b${EMAIL_ATTACHMENT_OBJECT}\s+(?:attached|enclosed)\b` +
-  String.raw`|\b(?:attached|enclosed)\s+as\s+a?\s*pdfs?\b`,
+  String.raw`|\b(?:attached|enclosed)\s+as\s+a?\s*pdfs?\b` +
+  String.raw`|\bas\s+a?\s*pdfs?\b`,
   'i'
 );
 const EMAIL_QUESTION_TOPIC_FIRST_NOUNS = String.raw`(?:applications?|registrations?|enrollments?|submissions?|permits?|clinics?|forms?|documents?|packets?|paperwork|solicitud|solicitudes|formularios?|documentos?)`;
 const EMAIL_QUESTION_TOPIC_SECOND_NOUNS = String.raw`(?:forms?|documents?|packets?|paperwork|process(?:es)?|requirements?|formularios?|documentos?)`;
-const EMAIL_QUESTION_TOPIC_EXTRA_NOUNS = String.raw`(?:schedules?|calendar|fees?|payments?|billing|dates?|deadlines?)`;
+const EMAIL_QUESTION_TOPIC_EXTRA_NOUNS = String.raw`(?:schedules?|calendar|fees?|payments?|billing|dates?|deadlines?|transcripts?)`;
 const EMAIL_QUESTION_TOPIC_NOUNS = String.raw`(?:${EMAIL_QUESTION_TOPIC_FIRST_NOUNS}|${EMAIL_QUESTION_TOPIC_SECOND_NOUNS}|${EMAIL_QUESTION_TOPIC_EXTRA_NOUNS})`;
 const EMAIL_QUESTION_TOPIC_MODIFIERS = String.raw`(?:(?:the|your|this|these|attached|enclosed|updated|new|la|las|el|los)\s+)*`;
 const EMAIL_QUESTION_COORDINATED_TOPIC = String.raw`(?:\s+(?:and|or|y|o)\s+(?:(?:the|your|this|these|attached|enclosed)\s+)?${EMAIL_QUESTION_TOPIC_NOUNS}\b(?:\s+${EMAIL_QUESTION_TOPIC_SECOND_NOUNS}\b)?)`;
@@ -610,6 +612,9 @@ function polarityRelated(claimText, clauseText) {
   const overlap = [...claimWords].filter((w) => clauseWords.has(w));
   if (!overlap.length) return false;
   if (overlap.some((w) => !POLARITY_GENERIC_OBJECT_WORDS.has(w))) return true;
+  const claimSpecific = [...claimWords].filter((w) => !POLARITY_GENERIC_OBJECT_WORDS.has(w));
+  const clauseSpecific = [...clauseWords].filter((w) => !POLARITY_GENERIC_OBJECT_WORDS.has(w));
+  if (claimSpecific.length > 0 && clauseSpecific.length > 0) return false;
   if (overlap.length > 1) return true;
   return claimWords.size === 1 && clauseWords.size === 1;
 }

@@ -519,6 +519,29 @@ test('yet splits contrastive clauses but not negated adverbial uses', () => {
   assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
 });
 
+test('infinitive complement after not yet stays one exempting clause', () => {
+  const text = 'You are not required yet to bring your passport.';
+  assert.deepEqual(splitClauses(text).map((c) => c.text), [text]);
+  const quote = text.slice(0, -1);
+  const analysis = {
+    summary: [], deadlines: [], contacts: [],
+    actions: [{ text: 'Bring your passport', source: 1, quote }],
+    documents: [{ text: 'Passport', source: 1, quote }]
+  };
+  const r = verifyAnalysis(analysis, splitSentences(text));
+  assert.equal(r.verified.actions.length, 0);
+  assert.equal(r.verified.documents.length, 0);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring your passport', 'Passport']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  for (const [contrastive, right] of [
+    ['A passport is not required yet a birth certificate is required.', 'a birth certificate is required.'],
+    ['A passport is not required, yet to qualify you need a birth certificate.', 'to qualify you need a birth certificate.']
+  ]) {
+    assert.deepEqual(splitClauses(contrastive).map((c) => c.text), ['A passport is not required', right], contrastive);
+  }
+});
+
 test('direct-object application email is quarantined despite a questions tail', () => {
   const source = 'Submit online; for questions, email the help desk at office@example.org.';
   const sentences = splitSentences(source);
@@ -602,6 +625,7 @@ test('negated adverbial yet quarantines short document objects too', () => {
 
 test('email question topics and attachment directives distinguish inquiries from submissions', () => {
   const cases = [
+    ['Email admissions@school.edu with questions about transcripts.', 'Email your transcript as a PDF to admissions@school.edu', false],
     ['Email admissions@school.edu with questions about the attached schedule.', 'Email your forms to admissions@school.edu', false],
     ['Email admissions@school.edu with questions about registration and forms.', 'Email your forms to admissions@school.edu', false],
     ['Email admissions@school.edu with questions about registration and forms attached.', 'Email your forms to admissions@school.edu', true],
@@ -626,6 +650,26 @@ test('email question topics and attachment directives distinguish inquiries from
       assert.equal(r.unverified[0].token?.kind, 'email-context', source);
     }
   }
+  assert.equal(
+    findUnsupportedToken('Email your transcript to admissions@school.edu', 'Email admissions@school.edu with questions about transcripts.').kind,
+    'email-context'
+  );
+});
+
+test('distinct specific modifiers prevent generic-only multiword polarity overlap', () => {
+  const text = 'Do not bring a photo ID card, yet bring a voter ID card.';
+  assert.deepEqual(splitClauses(text).map((c) => c.text), ['Do not bring a photo ID card', 'bring a voter ID card.']);
+  const quote = text.slice(0, -1);
+  const analysis = {
+    summary: [], deadlines: [], contacts: [],
+    actions: ['Bring a photo ID card', 'Bring a voter ID card'].map((claim) => ({ text: claim, source: 1, quote })),
+    documents: ['Photo ID card', 'Voter ID card'].map((claim) => ({ text: claim, source: 1, quote }))
+  };
+  const r = verifyAnalysis(analysis, splitSentences(text));
+  assert.deepEqual(r.verified.actions.map((x) => x.text), ['Bring a voter ID card']);
+  assert.deepEqual(r.verified.documents.map((x) => x.text), ['Voter ID card']);
+  assert.deepEqual(r.unverified.map((x) => x.text), ['Bring a photo ID card', 'Photo ID card']);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
 });
 
 test('student and parent ID objects stay distinct across sibling clauses', () => {
