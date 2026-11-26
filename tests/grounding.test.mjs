@@ -383,6 +383,48 @@ test('mixed polarity clauses are checked in multi-clause claims', () => {
   assert.equal(controlResult.unverified.length, 0);
 });
 
+test('conditional if summary cannot reverse a negated sign instruction', () => {
+  const source = 'Do not sign the form. Bring the form.';
+  const claim = 'Sign the form if you bring it.';
+  assert.deepEqual(splitClauses(claim).map((c) => c.text), ['Sign the form', 'you bring it.']);
+  const r = analyzeSummaryClaim(source, claim);
+  assert.equal(r.verified.summary.length, 0);
+  assertPolarityQuarantines(r, [claim]);
+});
+
+test('conditional if action cannot reverse a negated sign instruction', () => {
+  const sentences = splitSentences('Do not sign the form; bring the form.');
+  const r = verifyClaim({ text: 'Sign the form if you bring it.', source: 1, quote: 'Do not sign the form' }, sentences);
+  assert.equal(r.reason, 'polarity-conflict');
+});
+
+test('verbatim conditional if summary keeps separate clause polarities', () => {
+  const text = 'Do not bring a passport if you bring a birth certificate. Bring a birth certificate.';
+  assert.deepEqual(splitClauses('Do not bring a passport if you bring a birth certificate.').map((c) => c.text), ['Do not bring a passport', 'you bring a birth certificate.']);
+  const r = analyzeSummaryClaim(text, text);
+  assert.deepEqual(r.verified.summary.map((x) => x.text), [text]);
+  assert.deepEqual(r.verified.summary[0].sources, [1, 2]);
+  assert.equal(r.unverified.length, 0);
+});
+
+test('conditional if summary still catches a negated photo identification contradiction', () => {
+  const source = 'Bring your photo identification. Submit a birth certificate.';
+  const claim = 'Do not bring your photo identification if you already submit a birth certificate. Submit a birth certificate.';
+  const r = analyzeSummaryClaim(source, claim);
+  assert.equal(r.verified.summary.length, 0);
+  assertPolarityQuarantines(r, [claim]);
+});
+
+test('neutral conditional if state keeps prohibition protection', () => {
+  const source = 'Do not submit the consent form if a birth certificate is missing.';
+  assert.deepEqual(splitClauses(source).map((c) => c.text), ['Do not submit the consent form', 'a birth certificate is missing.']);
+  const r = verifyAnalysis({
+    summary: [], deadlines: [], contacts: [], documents: [],
+    actions: [{ text: 'Submit a birth certificate', source: 1, quote: 'Do not submit the consent form' }]
+  }, splitSentences(source));
+  assertPolarityQuarantines(r, ['Submit a birth certificate']);
+});
+
 test('a negated cited action cannot become an affirmative verified claim', () => {
   const neg = splitSentences('Do not bring the signed consent form. Bring your student card.');
   const r = verifyClaim({ text: 'Bring the signed consent form.', source: 1, quote: 'Do not bring the signed consent form' }, neg);

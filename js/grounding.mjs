@@ -107,7 +107,8 @@ export function splitSentences(text) {
 const CLAUSE_UNLESS = String.raw`(?:unless|a\s+menos\s+que|salvo\s+que)`;
 const CLAUSE_CONTRAST = String.raw`(?:but|however|while|although|though|except|pero|sin\s+embargo|aunque)`;
 const CLAUSE_YET = String.raw`[,;]?\s*\byet\b`;
-const CLAUSE_BOUNDARY_RE = new RegExp(String.raw`${CLAUSE_YET}|;|,|\b(?:and|${CLAUSE_UNLESS}|${CLAUSE_CONTRAST})\b`, 'i');
+const CLAUSE_IF = String.raw`if`;
+const CLAUSE_BOUNDARY_RE = new RegExp(String.raw`${CLAUSE_YET}|;|,|\b(?:and|${CLAUSE_IF}|${CLAUSE_UNLESS}|${CLAUSE_CONTRAST})\b`, 'i');
 const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would|due|required|prohibited|closes?|opens?|ends?|starts?|begins?)\b/i;
 const YET_NEGATION_BEFORE_RE = /(?:\b(?:not|never|no|hardly|scarcely)|n't)\b(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
 const YET_AUXILIARY_BEFORE_RE = /(?:\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would)|n't)(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
@@ -130,6 +131,7 @@ function clauseBoundaryKind(token) {
   if (t === ';' || t === ',') return t;
   if (/\byet\b/.test(t)) return 'yet';
   if (t === 'and') return 'and';
+  if (t === 'if') return 'if';
   return /^(?:unless|a menos que|salvo que)$/.test(t) ? 'unless' : 'contrast';
 }
 
@@ -196,7 +198,7 @@ function clauseBoundaryEnd(text, from) {
 }
 
 function clauseBoundaryStart(text, segmentStart, matchStart, tokenKind) {
-  if (tokenKind !== 'and' && tokenKind !== 'contrast' && tokenKind !== 'unless') return matchStart;
+  if (tokenKind !== 'and' && tokenKind !== 'contrast' && tokenKind !== 'unless' && tokenKind !== 'if') return matchStart;
   let i = matchStart - 1;
   while (i >= segmentStart && /\s/.test(text[i])) i -= 1;
   return i >= segmentStart && (text[i] === ',' || text[i] === ';') ? i : matchStart;
@@ -799,9 +801,11 @@ function scopedClauses(text) {
   return ranges.flatMap((sentence) => {
     let inherited = null;
     return splitClauses(sentence.text).map((c) => {
-      if (c.boundary === 'contrast') inherited = null;
+      const priorInherited = inherited;
       const raw = instructionPolarity(c.text);
       const own = controlledYetPolarity(c.text) || (raw.negative && !raw.positive ? 'negative' : raw.positive && !raw.negative ? 'positive' : null);
+      if (c.boundary === 'contrast') inherited = null;
+      else if (c.boundary === 'if') inherited = !own && priorInherited === 'negative' ? 'negative' : null;
       const negativeUnless = c.boundary === 'unless' && inherited === 'negative';
       const polarity = negativeUnless ? 'negative' : own || inherited;
       if (!negativeUnless && own) inherited = own;
@@ -835,7 +839,7 @@ export function polarityConflict(claimText, citedText) {
   const sourcePositive = source.positive && !source.negative;
   const sourceNegative = source.negative && !source.positive;
   for (const cc of claimClauses) {
-    const polarities = cc.polarity ? [cc.polarity] : cc.raw.positive && cc.raw.negative ? ['positive', 'negative'] : [];
+    const polarities = cc.polarity ? [cc.polarity] : [];
     for (const polarity of polarities) {
       let related = sourceClauses.filter((sc) => polarityRelated(cc.text, sc.text));
       if (related.some((c) => c.polarity === 'positive') && related.some((c) => c.polarity === 'negative')) {
