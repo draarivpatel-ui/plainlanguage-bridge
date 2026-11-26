@@ -1437,3 +1437,128 @@ test('post nominal participles never demote object head nouns', () => {
   assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring an extra ID card', 'Extra ID card']);
   assertPolarityQuarantines(r, ['Bring a spare laptop', 'Spare laptop']);
 });
+
+test('unless require does not cancel a prohibition', () => {
+  const conditional = 'Do not submit the consent form unless we require it.';
+  let r = analyzeGroundingText(
+    conditional,
+    ['Submit the consent form.'],
+    ['Consent form'],
+    ['Submit the consent form.']
+  );
+  assert.equal(r.verified.summary.length, 0);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', 'Submit the consent form.'],
+    ['actions', 'Submit the consent form.'],
+    ['documents', 'Consent form']
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+  assert.equal(extractBaseline(conditional).documents.length, 0);
+
+  const exemption = "The school doesn't require a birth certificate.";
+  r = analyzeGroundingText(
+    exemption,
+    ['You need a birth certificate.', 'Bring a birth certificate'],
+    ['Birth certificate'],
+    ['You need a birth certificate.']
+  );
+  assert.equal(r.verified.summary.length, 0);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', 'You need a birth certificate.'],
+    ['actions', 'You need a birth certificate.'],
+    ['actions', 'Bring a birth certificate'],
+    ['documents', 'Birth certificate']
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+  assert.equal(extractBaseline(exemption).documents.length, 0);
+});
+
+test('need polarity looks past intervening adverbs', () => {
+  assert.deepEqual(instructionPolarity('You really need a birth certificate.'), { positive: true, negative: false });
+  let r = analyzeGroundingText(
+    'A birth certificate is not required.',
+    ['You really need a birth certificate.'],
+    [],
+    ['You really need a birth certificate.']
+  );
+  assert.equal(r.verified.summary.length, 0);
+  assert.equal(r.verified.actions.length, 0);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', 'You really need a birth certificate.'],
+    ['actions', 'You really need a birth certificate.']
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  const nounNeed = 'Do not submit a birth certificate unless additional needs arise.';
+  r = analyzeGroundingText(
+    nounNeed,
+    ['Submit a birth certificate'],
+    ['Birth certificate'],
+    ['Submit a birth certificate']
+  );
+  assert.equal(r.verified.summary.length, 0);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', 'Submit a birth certificate'],
+    ['actions', 'Submit a birth certificate'],
+    ['documents', 'Birth certificate']
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+  assert.equal(extractBaseline(nounNeed).documents.length, 0);
+
+  const contrast = 'A passport is not required, yet to qualify you need a birth certificate.';
+  r = analyzeGroundingText(contrast, ['Bring a birth certificate'], ['Birth certificate']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a birth certificate', 'Birth certificate']);
+  assert.equal(r.unverified.length, 0);
+  assert.deepEqual(extractBaseline(contrast).documents.map((x) => x.text), ['Birth certificate']);
+});
+
+test('gerund compound modifiers do not become post nominal participles', () => {
+  const compound = 'Do not submit photo printing forms; submit photos.';
+  let r = analyzeGroundingText(
+    compound,
+    ['Submit photos.', 'Submit photo printing forms'],
+    ['Photos', 'Photo printing forms'],
+    ['Submit photos.', 'Submit photo printing forms']
+  );
+  assert.deepEqual(r.verified.summary.map((x) => x.text), ['Submit photos.']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Submit photos.', 'Photos']);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', 'Submit photo printing forms'],
+    ['actions', 'Submit photo printing forms'],
+    ['documents', 'Photo printing forms']
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  const participle = 'Do not submit photos showing your address; submit the form.';
+  r = analyzeGroundingText(
+    participle,
+    ['Submit photos', 'Submit the form'],
+    ['Photos', 'Form'],
+    ['Submit photos', 'Submit the form']
+  );
+  assert.deepEqual(r.verified.summary.map((x) => x.text), ['Submit the form']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Submit the form', 'Form']);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', 'Submit photos'],
+    ['actions', 'Submit photos'],
+    ['documents', 'Photos']
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  r = analyzeGroundingText('Do not submit photos.', ['Submit photos'], ['Photos']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assertPolarityQuarantines(r, ['Submit photos', 'Photos']);
+
+  const school = 'Do not bring a school ID card; bring a school transcript.';
+  r = analyzeGroundingText(
+    school,
+    ['Bring a school transcript', 'Bring a school ID card'],
+    ['School transcript', 'School ID card']
+  );
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Bring a school transcript', 'School transcript']);
+  assertPolarityQuarantines(r, ['Bring a school ID card', 'School ID card']);
+  assert.deepEqual(extractBaseline(school).documents.map((x) => x.text), ['School transcript']);
+});
