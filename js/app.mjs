@@ -94,19 +94,26 @@ function renderPII() {
   const panel = $('pii-panel');
   const clean = $('pii-clean');
   const hasText = $('notice-input').value.trim().length > 0;
-  if (!findings.length) {
-    panel.hidden = true;
-    clean.hidden = !hasText;
-    clean.textContent = state.redactedCount ? `${pl('pii.redacted', state.redactedCount)} ${tr('pii.clean')}` : tr('pii.clean');
-  } else {
-    clean.hidden = true;
-    panel.hidden = false;
-    $('pii-heading').textContent = `${tr('pii.heading')}: ${pl('pii.count', findings.length)}`;
+  const personal = findings.filter((f) => f.context === 'personal').length;
+  const publicOnly = findings.length - personal;
+  const showPanel = personal > 0 || checked.size > 0;
+  const parts = [];
+  if (state.redactedCount) parts.push(pl('pii.redacted', state.redactedCount));
+  if (!showPanel) {
+    parts.push(tr('pii.clean'));
+    if (publicOnly) parts.push(pl('pii.publicKept', publicOnly));
+  }
+  clean.hidden = !hasText || parts.length === 0 || (showPanel && !state.redactedCount);
+  clean.textContent = parts.join(' ');
+  panel.hidden = !showPanel;
+  if (showPanel) {
+    $('pii-heading').textContent = `${tr('pii.heading')} (${findings.length})`;
     $('pii-list').replaceChildren(...findings.map((f) => {
       const id = `pii-${f.id}`;
       return el('li', { class: `pii-item is-${f.context}` },
         el('input', { type: 'checkbox', id, checked: checked.has(f.id), onchange: (e) => {
           if (e.target.checked) state.pii.checked.add(f.id); else state.pii.checked.delete(f.id);
+          if (state.error && state.error.code === 'pii-unresolved') state.error = null;
           renderAnalyzeGate();
         } }),
         el('label', { for: id },

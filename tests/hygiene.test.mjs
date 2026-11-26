@@ -40,11 +40,15 @@ test('zero em dashes and en dashes in any text file', () => {
 });
 
 test('zero private paths, personal emails or home details', () => {
-  const needles = ['/Us' + 'ers/', 'aariv' + 'patel', 'gm' + 'ail.com', 'Tan' + 'yard', 'prorob' + 'lox', 'devin' + '@'];
+  const needles = ['/Us' + 'ers/', 'gm' + 'ail.com', 'Tan' + 'yard', 'prorob' + 'lox', 'devin' + '@', 'aaloo' + 'patel'];
+  // The public GitHub handle is allowed; the bare home-folder name is not.
+  const homeName = new RegExp('(?<!dr)' + 'aariv' + 'patel(?!-ui)');
   for (const f of FILES) {
     const text = read(f);
     for (const n of needles) assert.ok(!text.includes(n), `${rel(f)} contains a private marker`);
+    assert.ok(!homeName.test(text), `${rel(f)} contains the home folder name`);
   }
+  assert.ok(homeName.test('/home/' + 'aariv' + 'patel/x') && !homeName.test('dr' + 'aariv' + 'patel-ui'), 'probe');
 });
 
 test('no HTML string sinks in page code', () => {
@@ -160,4 +164,53 @@ test('the stylesheet honours reduced motion and visible focus', () => {
   const css = read(path.join(ROOT, 'css', 'style.css'));
   assert.match(css, /prefers-reduced-motion: reduce/);
   assert.match(css, /:focus-visible \{ outline: 3px solid/);
+});
+
+// ---------- audit script safety (static) ----------
+
+const AUDIT = () => read(path.join(ROOT, 'tests', 'browser-audit.mjs'));
+
+test('browser audit creates its own temp root with mkdtemp inside the real temp dir', () => {
+  assert.match(AUDIT(), /fs\.mkdtempSync\(path\.join\(fs\.realpathSync\(os\.tmpdir\(\)\), 'plb-audit-'\)\)/);
+});
+
+test('browser audit only ever removes its own temp root', () => {
+  const calls = [...AUDIT().matchAll(/fs\.rmSync\(([^,]+),/g)].map((m) => m[1].trim());
+  assert.deepEqual(calls, ['tmpRoot']);
+});
+
+test('browser audit uses a fresh profile, never a real one', () => {
+  const src = AUDIT();
+  const dirs = [...src.matchAll(/--user-data-dir=\$\{(\w+)\}/g)].map((m) => m[1]);
+  assert.deepEqual(dirs, ['profileDir']);
+  assert.match(src, /const profileDir = path\.join\(tmpRoot, 'chrome-profile'\)/);
+  for (const banned of ['93' + '33', 'Default/Cook' + 'ies', 'Login ' + 'Data', 'Local ' + 'State', 'gmail_monitor' + '_profile']) assert.ok(!src.includes(banned), banned);
+});
+
+test('browser audit spawns Chrome inside try and handles error and close', () => {
+  const src = AUDIT();
+  const tryAt = src.indexOf('  try {\n    const port = await freePort();');
+  const spawnAt = src.indexOf('chrome = spawn(');
+  assert.ok(tryAt > 0 && spawnAt > tryAt, 'spawn must be inside the try block');
+  assert.match(src, /chrome\.once\('error'/);
+  assert.match(src, /chrome\.once\('close'/);
+  assert.match(src, /\} finally \{/);
+});
+
+test('browser audit writes into the repo only with --update-artifacts', () => {
+  const src = AUDIT();
+  assert.match(src, /const updateArtifacts = process\.argv\.includes\('--update-artifacts'\);/);
+  assert.match(src, /if \(updateArtifacts\) \{\s*fs\.mkdirSync\(evidenceDir/);
+  assert.match(src, /--artifacts-dir must be outside the repository/);
+});
+
+test('the count verifier forces the TAP reporter and one test at a time', () => {
+  const src = read(path.join(ROOT, 'scripts', 'verify-test-counts.mjs'));
+  assert.match(src, /'--test-reporter=tap'/);
+  assert.match(src, /'--test-concurrency=1'/);
+  assert.match(src, /r\.pass !== r\.tests/);
+});
+
+test('the local server binds to loopback only', () => {
+  assert.match(read(path.join(ROOT, 'scripts', 'serve.mjs')), /\.listen\(port, '127\.0\.0\.1'/);
 });

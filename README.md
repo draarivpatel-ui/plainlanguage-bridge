@@ -1,3 +1,77 @@
 # PlainLanguage Bridge
 
-Draft.
+A privacy-first reading aid that turns dense public school and community notices into plain English or Spanish, and ties every claim it shows to the exact sentence in the original notice.
+
+Families often miss a deadline, a form or a free service because an official notice is long, formal, or only in one language. PlainLanguage Bridge reads a pasted notice and returns:
+
+1. A short plain-language summary.
+2. An action checklist: what to do, dates and deadlines, documents, and contacts.
+3. A missing or uncertain panel that names what the notice does not say (deadline, cost, contact, who can take part, location) and any claim that could not be matched to the source.
+4. A one-page printable summary in English or Spanish.
+
+Every item carries a `Source S#` badge. Clicking it highlights that sentence in the numbered original. The banner `Check the original notice before acting. Simplifications are reading aids, not official district or legal advice.` stays on screen and on paper.
+
+## Run it
+
+No install, no build, no dependencies. Node 20 or newer.
+
+```
+node scripts/serve.mjs
+```
+
+Then open http://127.0.0.1:8740/ . The server binds to 127.0.0.1 only. Opening `index.html` straight from the file system shows a notice asking for the server, because browsers do not load ES modules from `file://`.
+
+## Reading engines and what each one really is
+
+The badge on every result comes from the result itself, not from the control that was picked.
+
+| Engine | What runs | Where data goes |
+| --- | --- | --- |
+| Offline Rule-Based Baseline: No AI Model Connected | Fixed keyword and pattern rules in `js/baseline-extractor.mjs`. No model of any kind. | Nowhere. It runs in the page. |
+| On-device browser AI | Chrome's built-in model through the Prompt API (`LanguageModel`), used only when the browser reports it available. A model download needs an explicit choice. | Stays in the browser on this device. |
+| Local Ollama model | Any model the user runs with Ollama, called at `http://127.0.0.1:11434` or `http://localhost:11434` after the user clicks Connect Local Model. | Stays on this computer. Any other host, port, scheme, path, user name or lookalike host is refused before a request is made, and the page CSP allows only those two origins. |
+
+The baseline is the default so the page works with nothing installed. It is labelled as rule-based everywhere, in both languages, and it never claims to be AI. It cannot translate free text: in Spanish it writes Spanish labels and dates around the notice's original sentences and says so on screen.
+
+A failed, unreachable or malformed model run shows an error and nothing else. There is no silent fallback to the baseline.
+
+## Safeguards
+
+**Personal details gate** (`js/pii-guard.mjs`). Before any analysis the page scans for emails, phone numbers, dates of birth (only with birth context, so deadlines are not flagged), student, account and case IDs, street addresses, and labelled names. Each finding is listed with a masked preview. Personal ones are pre-checked; office phones, help-desk emails and public pickup addresses are left unchecked because the reader needs them. `Redact Detected Personal Details` replaces checked items with `[REDACTED_EMAIL]`, `[REDACTED_PHONE]`, `[REDACTED_ID]`, `[REDACTED_ADDRESS]`, `[REDACTED_DOB]` or `[REDACTED_NAME]`. Analysis is blocked while any checked item remains, and the model engines also refuse text that still holds personal details. The redacted text is the one string that is displayed, numbered, sent and verified.
+
+**Grounding verifier** (`js/grounding.mjs`). Model output and baseline output go through the same check. Every action, deadline, document and contact must cite a sentence number and quote at least 3 words that appear in that sentence. Every number, month, weekday, email and web address in the claim must also appear in the cited sentence (Spanish month and weekday names map to English ones). A claim that fails is moved to `Unverified / Cannot Verify From Source` with its reason and is never shown as fact. A correct quote cited to the wrong sentence is re-anchored and marked as corrected.
+
+**Missing information** rules run on the source notice in every mode, so a confident model summary cannot hide a missing deadline or contact.
+
+**Strict output parsing.** Model output that is not a JSON object, has a section that is not a list, has runaway item counts, or has no content is refused whole. Only known fields are copied.
+
+**Page security.** Every node is built with `createElement` and `textContent`; pasted markup is shown as text. The CSP is `default-src 'none'` with `script-src 'self'`, `style-src 'self'`, Trusted Types required, and `connect-src` limited to the page and the two loopback Ollama origins. No CDNs, web fonts, analytics, cookies or accounts.
+
+## Evaluation set
+
+`js/samples.mjs` holds 8 public-domain-style notices written for this project: school immunization and enrollment, a weather and bus update, a free and reduced meals flyer, a library teen coding workshop, a science fair safety checklist, an immunization clinic consent notice, a course selection timeline, and a flood preparation flyer. Every place, school and office is invented, phone numbers use the 555-01xx fiction range and emails use example.org. Each sample lists the deadlines, contacts, documents and missing details a correct reading must find, and the test suite checks the baseline against them in both languages. Tests also mutate a sample's date and contact to prove the output follows the text rather than a stored answer.
+
+## Tests
+
+```
+node --test --test-concurrency=1 tests/*.test.mjs
+node scripts/verify-test-counts.mjs
+node tests/browser-audit.mjs
+```
+
+The unit suite has 291 tests: ai-adapter 69, baseline 25, grounding 36, hygiene 37, i18n 18, pii-guard 44, samples 59, selftest 3. The page self-test runs 8 checks.
+
+`scripts/verify-test-counts.mjs` runs each suite on its own with the TAP reporter and fails unless every suite reports pass equal to tests with zero fail, cancelled, skipped and todo, and the totals match the sentence above.
+
+`tests/browser-audit.mjs` runs 100 checks. It drives the real page in headless Chrome with real pointer and keyboard input: all 8 samples in English and Spanish, one-page print checks for all 16 combinations, the privacy gate, citation highlighting, the language switch, hostile markup, loopback refusal, reduced motion, keyboard focus, 44 px touch targets and overflow at 390 px. It fails on any console error, page exception, failed request or external request. Chrome runs with a new empty profile in a folder made with `mkdtemp`, and only that folder is removed. Screenshots and PDFs go to that temp folder unless `--update-artifacts` is passed, which refreshes `docs/evidence/`: desktop, mobile and privacy-gate screenshots in English and Spanish, and the one-page print PDFs `print-en.pdf` and `print-es.pdf`.
+
+## Honest limits
+
+- Automated tests exercise the on-device and Ollama paths with mocked runtimes. Headless Chrome has no built-in model, so the browser audit covers the baseline engine only.
+- The baseline is a set of rules. It finds structure well on notices like the samples, but it does not understand meaning and its plain-English rewrite only swaps a fixed list of formal phrases.
+- Reading-level numbers are Flesch-Kincaid estimates for English text, not a measure of understanding.
+- No user testing results, partnerships or outcome numbers are claimed here.
+
+## License
+
+MIT

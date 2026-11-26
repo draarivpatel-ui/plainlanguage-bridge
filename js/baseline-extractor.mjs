@@ -40,7 +40,22 @@ const SPECIFIC_SINGLE_DOCS = new Set(['affidavit', 'lease', 'transcript', 'check
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const PHONE_RE = /(?:\(\d{3}\)\s?|\d{3}[\s.-])\d{3}[\s.-]\d{4}/g;
 const URL_RE = /\b(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:org|com|net|edu|gov|us)\b(?:\/[^\s)]*)?/gi;
-const OFFICE_RE = /\b(?:the\s+)?((?:[A-Z][A-Za-z']+\s){0,3}(?:Office|Department|desk|Desk|office|counselor|nurse|coordinator|Services))\b/;
+const OFFICE_RES = [
+  /\b((?:[A-Za-z']+\s){0,3}?(?:office|department|desk|services)(?:\s(?:office|department|desk))?)\b/i,
+  /\b((?:[A-Za-z']+\s){0,2}?(?:counselor|nurse|coordinator))\b/i
+];
+const OFFICE_LEAD = new Set(['the', 'a', 'an', 'at', 'to', 'call', 'contact', 'email', 'for', 'questions', 'may', 'be', 'directed', 'sent', 'or', 'and', 'more', 'information', 'visit', 'reach', 'ask', 'online', 'register', 'about', 'should']);
+
+function officeName(sentence) {
+  for (const re of OFFICE_RES) {
+    const m = re.exec(sentence);
+    if (!m) continue;
+    const words = m[1].split(/\s+/);
+    while (words.length > 1 && OFFICE_LEAD.has(words[0].toLowerCase())) words.shift();
+    return words.join(' ');
+  }
+  return '';
+}
 
 const GLOSSARY = [
   [/\bpursuant to\b/gi, 'under'], [/\bno later than\b/gi, 'by'], [/\bprior to\b/gi, 'before'], [/\bin lieu of\b/gi, 'instead of'],
@@ -159,8 +174,7 @@ export function findContacts(sentence) {
   const phones = sentence.match(PHONE_RE) || [];
   const urls = (sentence.replace(EMAIL_RE, ' ').match(URL_RE) || []).filter((u) => !emails.some((e) => e.toLowerCase().endsWith(u.toLowerCase())));
   if (!emails.length && !phones.length && !urls.length) return null;
-  const office = OFFICE_RE.exec(sentence);
-  return { emails, phones, urls, office: office ? office[1].trim() : '' };
+  return { emails, phones, urls, office: officeName(sentence) };
 }
 
 export function detectTopic(text) {
@@ -222,7 +236,8 @@ export function extractBaseline(text, lang = 'en', sentences = splitSentences(te
   const contacts = entries.filter((e) => e.contact).map((e) => {
     const c = e.contact;
     const details = [...c.phones, ...c.emails, ...c.urls].join(', ');
-    const label = es ? (c.office ? `Contacto (${c.office})` : 'Contacto') : (c.office || 'Contact');
+    const office = c.office ? c.office.charAt(0).toUpperCase() + c.office.slice(1) : '';
+    const label = es ? (office ? `Contacto (${office})` : 'Contacto') : (office || 'Contact');
     return { text: `${label}: ${details}`, source: e.s.n, quote: quoteOf(e) };
   });
 

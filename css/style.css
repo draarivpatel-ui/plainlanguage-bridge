@@ -94,7 +94,8 @@ label, .field-label { font-weight: 600; }
 .row-between { justify-content: space-between; margin-top: 6px; }
 
 .sample-row { display: grid; gap: 8px; }
-.sample-row .row select { flex: 1 1 200px; }
+.sample-row .row, .ollama .row { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; }
+.row > select { width: 100%; min-width: 0; text-overflow: ellipsis; }
 
 select, input[type="text"], textarea {
   font: inherit; color: var(--ink); background: #ffffff; border: 1px solid var(--rule-strong); border-radius: 6px;
@@ -139,7 +140,6 @@ textarea { width: 100%; resize: vertical; line-height: 1.5; font-size: 0.98rem; 
 .ollama { display: none; gap: 6px; padding: 4px 0 10px 32px; }
 .ollama.is-active { display: grid; }
 .ollama input[type="text"] { width: 100%; }
-.ollama .row select { flex: 1 1 160px; }
 .status { font-style: italic; }
 
 .error { color: var(--bad-ink); font-weight: 600; margin: 12px 0 0; min-height: 1.2em; }
@@ -209,7 +209,7 @@ textarea { width: 100%; resize: vertical; line-height: 1.5; font-size: 0.98rem; 
   .lang-switch { width: 100%; }
   .seg { flex: 1; }
   .btn { width: 100%; }
-  .row > select { flex: 1 1 100%; }
+  .sample-row .row, .ollama .row { justify-items: stretch; }
   .cite { min-height: 44px; min-width: 44px; padding: 6px 12px; }
   .ollama { padding-left: 0; }
 }

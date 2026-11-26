@@ -1,0 +1,466 @@
+// Headless Chrome audit for PlainLanguage Bridge. Drives the real page over the DevTools protocol with
+// real pointer and keyboard input and fails on any console error, page exception, failed or external
+// request, layout overflow or broken flow. Also prints every sample to PDF in English and Spanish and
+// requires exactly one US Letter page each.
+//
+//   node tests/browser-audit.mjs                      screenshots and PDFs go to a fresh temp folder
+//   node tests/browser-audit.mjs --update-artifacts   also refresh the tracked evidence in docs/evidence
+//
+// Safety: Chrome runs with a brand-new empty profile inside a folder this script creates with
+// mkdtemp, and only that folder is removed afterwards. No existing browser profile is ever used.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { fileURLToPath } from 'node:url';
+import { createServer } from '../scripts/serve.mjs';
+import { SAMPLES } from '../js/samples.mjs';
+import { STRINGS } from '../js/i18n.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const TIMEOUT = Number(process.env.CDP_TIMEOUT_MS || 45000);
+const updateArtifacts = process.argv.includes('--update-artifacts');
+const tmpRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'plb-audit-'));
+const profileDir = path.join(tmpRoot, 'chrome-profile');
+const tmpArtifacts = path.join(tmpRoot, 'artifacts');
+const evidenceDir = path.join(root, 'docs', 'evidence');
+fs.mkdirSync(profileDir);
+fs.mkdirSync(tmpArtifacts);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+let failures = 0;
+function check(name, ok, detail = '') {
+  results.push({ name, ok: Boolean(ok) });
+  if (!ok) failures += 1;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? `  (${detail})` : ''}`);
+}
+
+// Optional extra copy for local inspection, e.g. --artifacts-dir=/path/outside/the/repo
+const extraDirArg = process.argv.find((a) => a.startsWith('--artifacts-dir='));
+const extraDir = extraDirArg ? path.resolve(extraDirArg.slice('--artifacts-dir='.length)) : null;
+if (extraDir && (extraDir === root || extraDir.startsWith(root + path.sep))) throw new Error('--artifacts-dir must be outside the repository; use --update-artifacts for tracked evidence');
+
+function saveArtifact(name, buf) {
+  fs.writeFileSync(path.join(tmpArtifacts, name), buf);
+  if (extraDir) {
+    fs.mkdirSync(extraDir, { recursive: true });
+    fs.writeFileSync(path.join(extraDir, name), buf);
+  }
+  if (updateArtifacts) {
+    fs.mkdirSync(evidenceDir, { recursive: true });
+    fs.writeFileSync(path.join(evidenceDir, name), buf);
+  }
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+class CDP {
+  constructor(url) { this.url = url; this.id = 0; this.pending = new Map(); this.handlers = new Map(); }
+  connect() {
+    return new Promise((resolve, reject) => {
+      this.ws = new WebSocket(this.url);
+      this.ws.onopen = resolve;
+      this.ws.onerror = () => reject(new Error('CDP socket failed'));
+      this.ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.id !== undefined) {
+          const p = this.pending.get(msg.id);
+          if (!p) return;
+          this.pending.delete(msg.id);
+          clearTimeout(p.timer);
+          if (msg.error) p.reject(new Error(`${p.method}: ${JSON.stringify(msg.error)}`));
+          else p.resolve(msg.result);
+        } else {
+          for (const h of this.handlers.get(msg.method) || []) h(msg.params);
+        }
+      };
+    });
+  }
+  on(method, fn) {
+    if (!this.handlers.has(method)) this.handlers.set(method, []);
+    this.handlers.get(method).push(fn);
+  }
+  once(method) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timeout waiting for ${method}`)), TIMEOUT);
+      const fn = (params) => {
+        clearTimeout(timer);
+        const list = this.handlers.get(method);
+        list.splice(list.indexOf(fn), 1);
+        resolve(params);
+      };
+      this.on(method, fn);
+    });
+  }
+  send(method, params = {}) {
+    const id = ++this.id;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`timeout ${method}`)); }, TIMEOUT);
+      this.pending.set(id, { resolve, reject, timer, method });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  async eval(expression) {
+    const r = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error(`eval failed: ${r.exceptionDetails.text} ${r.exceptionDetails.exception?.description || ''}`.slice(0, 600));
+    return r.result.value;
+  }
+}
+
+function pdfPages(buf) {
+  return (buf.toString('latin1').match(/\/Type\s*\/Page(?!s)/g) || []).length;
+}
+
+async function main() {
+  const server = createServer(root);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  let chrome = null;
+  let exited = Promise.resolve();
+  let cdp = null;
+  const errors = { console: [], exceptions: [], failed: [], external: [], badStatus: [] };
+  try {
+    const port = await freePort();
+    chrome = spawn(chromePath, [
+      '--headless=new', '--mute-audio', '--no-first-run', '--no-default-browser-check',
+      `--user-data-dir=${profileDir}`, `--remote-debugging-port=${port}`, '--remote-allow-origins=*',
+      '--disable-component-update', '--disable-sync', '--disable-background-networking', '--disable-default-apps',
+      '--disable-extensions', '--metrics-recording-only', '--hide-scrollbars', '--force-color-profile=srgb', 'about:blank'
+    ], { stdio: ['ignore', 'ignore', 'ignore'] });
+    exited = new Promise((resolve) => chrome.once('close', resolve));
+    const spawnFailed = new Promise((_, reject) => chrome.once('error', (e) => reject(new Error(`Chrome failed to start: ${e.message}`))));
+    spawnFailed.catch(() => {});
+    const findTarget = async () => {
+      for (let i = 0; i < 150; i += 1) {
+        try {
+          const list = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
+          const url = list.find((t) => t.type === 'page')?.webSocketDebuggerUrl;
+          if (url) return url;
+        } catch { /* still starting */ }
+        if (chrome.exitCode !== null) throw new Error(`Chrome exited early with code ${chrome.exitCode}`);
+        await sleep(200);
+      }
+      throw new Error('Chrome did not expose a page target');
+    };
+    const wsUrl = await Promise.race([findTarget(), spawnFailed]);
+    cdp = new CDP(wsUrl);
+    await cdp.connect();
+    await Promise.all(['Page.enable', 'Runtime.enable', 'Network.enable', 'Log.enable'].map((m) => cdp.send(m)));
+    cdp.on('Runtime.consoleAPICalled', (p) => { if (p.type === 'error' || p.type === 'assert' || p.type === 'warning') errors.console.push(p.args.map((a) => a.value ?? a.description).join(' ')); });
+    cdp.on('Runtime.exceptionThrown', (p) => errors.exceptions.push(p.exceptionDetails.exception?.description || p.exceptionDetails.text));
+    cdp.on('Log.entryAdded', (p) => { if (p.entry.level === 'error' || p.entry.level === 'warning') errors.console.push(`${p.entry.source}: ${p.entry.text} ${p.entry.url || ''}`); });
+    cdp.on('Network.requestWillBeSent', (p) => {
+      const u = p.request.url;
+      if (!u.startsWith(origin) && !u.startsWith('data:') && !u.startsWith('blob:')) errors.external.push(u);
+    });
+    cdp.on('Network.loadingFailed', (p) => { if (!p.canceled) errors.failed.push(`${p.errorText} ${p.requestId}`); });
+    cdp.on('Network.responseReceived', (p) => { if (p.response.status >= 400) errors.badStatus.push(`${p.response.status} ${p.response.url}`); });
+
+    const viewport = async (width, height, mobile = false) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+    };
+    const load = async () => {
+      const loaded = cdp.once('Page.loadEventFired');
+      load.n = (load.n || 0) + 1;
+      await cdp.send('Page.navigate', { url: `${origin}/?run=${load.n}` });
+      await loaded;
+      for (let i = 0; i < 100; i += 1) {
+        if (await cdp.eval(`document.documentElement.classList.contains('is-ready')`)) return;
+        await sleep(100);
+      }
+      throw new Error('app never became ready');
+    };
+    const shot = async (name) => {
+      await cdp.send('Page.captureScreenshot', { format: 'png' });
+      const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      saveArtifact(`${name}.png`, Buffer.from(data, 'base64'));
+    };
+    const fullShot = async (name) => {
+      const h = await cdp.eval('Math.min(document.documentElement.scrollHeight, 2400)');
+      const w = await cdp.eval('document.documentElement.clientWidth');
+      await cdp.send('Page.captureScreenshot', { format: 'png' });
+      const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: w, height: h, scale: 1 } });
+      saveArtifact(`${name}.png`, Buffer.from(data, 'base64'));
+    };
+    const text = (sel) => cdp.eval(`(document.querySelector(${JSON.stringify(sel)})?.textContent || '').trim()`);
+    const click = async (selector, label = selector) => {
+      const box = await cdp.eval(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return null;
+        el.scrollIntoView({ block: 'center', inline: 'center' });
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const hit = document.elementFromPoint(x, y);
+        const ok = Boolean(hit && (hit === el || el.contains(hit) || (el.labels && [...el.labels].some((l) => l.contains(hit)))));
+        return { x, y, hit: ok, what: hit ? (hit.id || hit.className || hit.tagName) : 'nothing', rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] };
+      })()`);
+      if (!box) throw new Error(`click target missing: ${label}`);
+      if (!box.hit) throw new Error(`click target covered: ${label} by ${box.what} at ${JSON.stringify(box.rect)}`);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+      await sleep(120);
+    };
+    const key = async (name, code, keyCode) => {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: name, code, windowsVirtualKeyCode: keyCode });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code, windowsVirtualKeyCode: keyCode });
+      await sleep(80);
+    };
+    const typeInto = async (selector, value) => {
+      await click(selector);
+      await cdp.eval(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.select && el.select(); return true; })()`);
+      await cdp.send('Input.insertText', { text: value });
+      await sleep(250);
+    };
+    const pickSample = async (id) => {
+      await cdp.eval(`(() => { const s = document.getElementById('sample-select'); s.value = ${JSON.stringify(id)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+      await click('#load-sample');
+      await sleep(250);
+    };
+    const analyze = async () => {
+      await click('#analyze-btn');
+      for (let i = 0; i < 50; i += 1) {
+        if (await cdp.eval(`!document.getElementById('analyze-btn').disabled`)) break;
+        await sleep(100);
+      }
+      await sleep(150);
+    };
+    const setLang = async (lang) => { await click(`#lang-${lang}`); await sleep(300); };
+    const overflow = () => cdp.eval('document.documentElement.scrollWidth - document.documentElement.clientWidth');
+    const overflowCulprits = () => cdp.eval(`(() => {
+      const w = document.documentElement.clientWidth;
+      return [...document.querySelectorAll('#app *')].filter((e) => e.getBoundingClientRect().right > w + 0.5 && getComputedStyle(e).display !== 'none')
+        .slice(0, 4).map((e) => (e.id || e.className || e.tagName) + ':' + Math.round(e.getBoundingClientRect().right)).join(', ');
+    })()`);
+
+    // ---------- desktop, English ----------
+    await viewport(1440, 1000);
+    await load();
+    check('boot notice is hidden once the app runs', await cdp.eval(`document.getElementById('boot-notice').hidden`));
+    check('page title is the product name', (await cdp.eval('document.title')) === 'PlainLanguage Bridge');
+    check('authority banner is visible', (await text('#authority')) === STRINGS.en.authority);
+    check('baseline engine is selected by default', await cdp.eval(`document.querySelector('input[name=mode]:checked').value === 'baseline'`));
+    check('on-device AI is reported honestly in headless Chrome', (await text('#browser-status')).length > 0, await text('#browser-status'));
+
+    // Keyboard: first Tab lands on the skip link with a visible focus ring.
+    await key('Tab', 'Tab', 9);
+    const focus = await cdp.eval(`(() => { const a = document.activeElement; const s = getComputedStyle(a); return { cls: a.className, outline: s.outlineStyle, width: s.outlineWidth }; })()`);
+    check('first Tab focuses the skip link with a visible focus ring', focus.cls === 'skip' && focus.outline === 'solid' && focus.width === '3px', JSON.stringify(focus));
+
+    // Empty input is refused in both languages.
+    await analyze();
+    check('empty notice shows the English validation error', (await text('#input-error')) === STRINGS.en['error.empty']);
+    check('empty notice produces no results', !(await cdp.eval(`Boolean(document.getElementById('mode-badge'))`)));
+    await typeInto('#notice-input', '    \n   ');
+    await analyze();
+    check('whitespace-only notice is refused too', (await text('#input-error')) === STRINGS.en['error.empty']);
+    await setLang('es');
+    await analyze();
+    check('empty notice shows the Spanish validation error', (await text('#input-error')) === STRINGS.es['error.empty']);
+    await setLang('en');
+    await click('#clear-input');
+
+    // All 8 samples in English and Spanish: grounded, labelled baseline, and one printed page each.
+    let pdfOk = 0;
+    for (const lang of ['en', 'es']) {
+      await setLang(lang);
+      for (const s of SAMPLES) {
+        await pickSample(s.id);
+        await analyze();
+        const state = await cdp.eval(`(() => ({
+          badge: document.getElementById('mode-badge')?.textContent || '',
+          mode: document.getElementById('mode-badge')?.dataset.mode,
+          counts: document.getElementById('result-counts')?.textContent || '',
+          unverified: Boolean(document.getElementById('unverified-panel')),
+          sources: document.querySelectorAll('#source-list li').length,
+          cites: document.querySelectorAll('#results-body .cite').length
+        }))()`);
+        check(`${s.id} (${lang}) is labelled as the offline baseline`, state.mode === 'baseline' && state.badge.includes(STRINGS[lang]['engine.baseline']), state.badge);
+        check(`${s.id} (${lang}) shows grounded items with citations and nothing unverified`, state.cites > 0 && state.sources > 0 && !state.unverified, state.counts);
+        await cdp.eval(`window.dispatchEvent(new Event('beforeprint')); true`);
+        const pdf = await cdp.send('Page.printToPDF', { paperWidth: 8.5, paperHeight: 11, preferCSSPageSize: true, printBackground: true });
+        const buf = Buffer.from(pdf.data, 'base64');
+        const pages = pdfPages(buf);
+        if (pages === 1) pdfOk += 1;
+        check(`${s.id} (${lang}) prints to exactly 1 US Letter page`, pages === 1, `${pages} pages`);
+        if (s.id === 'immunization-clinic-consent') saveArtifact(`print-${lang}.pdf`, buf);
+      }
+    }
+    check('all 16 sample prints are one page', pdfOk === 16, `${pdfOk}/16`);
+
+    // Detailed English walk on one sample.
+    await setLang('en');
+    await pickSample('library-coding-workshop');
+    await analyze();
+    const missing = await cdp.eval(`[...document.querySelectorAll('#missing-panel [data-missing]')].map((e) => e.dataset.missing)`);
+    check('a notice with only public office contacts shows a calm note, not the warning', (await cdp.eval(`document.getElementById('pii-panel').hidden`)) && (await text('#pii-clean')) === 'No personal details found. 2 public contacts kept for the reader.', await text('#pii-clean'));
+    check('library sample flags the missing cost', JSON.stringify(missing) === '["cost"]', JSON.stringify(missing));
+    check('reading-level estimate is shown', /grade/.test(await text('#results-body')));
+    await click('#results-body .cite', 'first citation');
+    const hl = await cdp.eval(`(() => { const li = document.querySelector('#source-list li.is-highlighted'); return li ? { s: li.dataset.s, focused: document.activeElement === li, current: li.getAttribute('aria-current') } : null; })()`);
+    const firstCite = await cdp.eval(`document.querySelector('#results-body .cite').dataset.s`);
+    check('clicking a citation highlights and focuses the exact source sentence', hl && hl.s === firstCite && hl.focused && hl.current === 'true', JSON.stringify(hl));
+    await cdp.eval('window.scrollTo(0, 0); true');
+    await shot('desktop-en-results');
+    await fullShot('desktop-en-full');
+
+    // Screen hides the print sheet with CSS; print media hides the app and shows the sheet.
+    check('print sheet is hidden on screen by CSS', (await cdp.eval(`getComputedStyle(document.getElementById('print-sheet')).display`)) === 'none');
+    check('print sheet has no permanent aria-hidden', !(await cdp.eval(`document.getElementById('print-sheet').hasAttribute('aria-hidden')`)));
+    await cdp.send('Emulation.setEmulatedMedia', { media: 'print' });
+    const printView = await cdp.eval(`(() => ({ app: getComputedStyle(document.getElementById('app')).display, sheet: getComputedStyle(document.getElementById('print-sheet')).display, text: document.getElementById('print-sheet').textContent }))()`);
+    check('print media shows only the summary sheet', printView.app === 'none' && printView.sheet === 'block');
+    check('print sheet keeps the authority banner, mode disclosure, citations and missing flags',
+      printView.text.includes(STRINGS.en.authority) && printView.text.includes(STRINGS.en['engine.baseline']) && /\[S\d+\]/.test(printView.text) && printView.text.includes(STRINGS.en['missing.cost']));
+    await shot('print-preview-en');
+    await cdp.send('Emulation.setEmulatedMedia', { media: '' });
+
+    // Flood sample: missing deadline and contact.
+    await pickSample('flood-prep');
+    await analyze();
+    const floodMissing = await cdp.eval(`[...document.querySelectorAll('#missing-panel [data-missing]')].map((e) => e.dataset.missing).sort()`);
+    check('flood flyer flags the missing deadline and contact', JSON.stringify(floodMissing) === '["contact","deadline"]', JSON.stringify(floodMissing));
+
+    // Spanish: everything re-renders, including results and self-test output.
+    await click('#selftest-run');
+    await sleep(800);
+    check('self-test reports 8 of 8 in English', (await text('#selftest-summary')) === '8 of 8 checks passed', await text('#selftest-summary'));
+    await setLang('es');
+    check('html lang switches to es', (await cdp.eval('document.documentElement.lang')) === 'es');
+    check('self-test output re-renders in Spanish', (await text('#selftest-summary')) === '8 de 8 pruebas aprobadas', await text('#selftest-summary'));
+    const allEs = await cdp.eval(`[...document.querySelectorAll('[data-i18n]')].every((n) => n.textContent.trim().length > 0)`);
+    check('every labelled string is filled in Spanish', allEs);
+    check('authority banner switches to Spanish', (await text('#authority')) === STRINGS.es.authority);
+    check('results re-render in Spanish with the baseline label', (await text('#mode-badge')).includes(STRINGS.es['engine.baseline']));
+    check('Spanish baseline says quotes stay in the original language', (await text('#results-body')).includes(STRINGS.es['results.baselineEs']));
+    check('Spanish missing flags render', (await text('#missing-panel')).includes(STRINGS.es['missing.contact']));
+    await pickSample('immunization-clinic-consent');
+    await analyze();
+    await cdp.eval('window.scrollTo(0, 0); true');
+    await shot('desktop-es-results');
+    await cdp.send('Emulation.setEmulatedMedia', { media: 'print' });
+    await shot('print-preview-es');
+    await cdp.send('Emulation.setEmulatedMedia', { media: '' });
+    await setLang('en');
+
+    // Privacy gate: detect, block, redact.
+    await click('#privacy-demo');
+    await sleep(400);
+    const gate = await cdp.eval(`(() => ({ visible: !document.getElementById('pii-panel').hidden, items: document.querySelectorAll('#pii-list li').length, checked: document.querySelectorAll('#pii-list input:checked').length, text: document.getElementById('pii-panel').textContent }))()`);
+    check('privacy demo shows the personal-details warning', gate.visible && gate.items >= 8, JSON.stringify({ items: gate.items, checked: gate.checked }));
+    check('six personal details are pre-checked and office contacts are not', gate.checked === 6, `${gate.checked} checked`);
+    check('warning previews never show the raw values', !gate.text.includes('Jordan Sample') && !gate.text.includes('00123456') && !gate.text.includes('jordan.parent@example.org'));
+    await cdp.eval('window.scrollTo(0, 0); true');
+    await shot('desktop-privacy-gate');
+    await analyze();
+    check('analysis is blocked while checked details remain', (await text('#input-error')) === STRINGS.en['error.pii-unresolved'] && !(await cdp.eval(`Boolean(document.getElementById('mode-badge'))`)));
+    await click('#redact-btn');
+    await sleep(400);
+    const after = await cdp.eval(`document.getElementById('notice-input').value`);
+    check('redaction replaces each detail with its token', ['[REDACTED_NAME]', '[REDACTED_ID]', '[REDACTED_DOB]', '[REDACTED_ADDRESS]', '[REDACTED_PHONE]', '[REDACTED_EMAIL]'].every((t) => after.includes(t)));
+    check('redaction removes the raw personal values', !['Jordan Sample', '00123456', '01/01/2012', '100 Example Lane', '555-555-0199', 'jordan.parent@example.org'].some((v) => after.includes(v)));
+    check('redaction keeps the public office contacts', after.includes('nurse.office@example.org') && after.includes('(555) 555-0142'));
+    check('redaction count is announced', /6 details redacted/.test(await text('#pii-clean')), await text('#pii-clean'));
+    await analyze();
+    check('analysis runs after redaction', await cdp.eval(`Boolean(document.getElementById('mode-badge'))`));
+
+    // Hostile input stays text.
+    await click('#clear-input');
+    await typeInto('#notice-input', 'Please bring the <img src=x onerror="window.__pwned=1"> form by Friday, March 5. <script>window.__pwned=2</script> Call the office at 555-555-0100.');
+    await analyze();
+    const xss = await cdp.eval(`({ pwned: window.__pwned === undefined, imgs: document.querySelectorAll('#app img, #print-sheet img').length, scripts: document.querySelectorAll('#app script, #print-sheet script').length, shown: document.getElementById('source-list').textContent.includes('<img') })`);
+    check('pasted markup is shown as text and never runs', xss.pwned && xss.imgs === 0 && xss.scripts === 0 && xss.shown, JSON.stringify(xss));
+
+    // Local model address must be loopback: a remote host is refused before any request.
+    await click('#mode-ollama');
+    await typeInto('#ollama-url', 'http://evil.example.org:11434');
+    await click('#ollama-connect');
+    await sleep(300);
+    check('a non-loopback model address is refused in the page', (await text('#ollama-status')) === STRINGS.en['error.not-loopback'], await text('#ollama-status'));
+    await typeInto('#ollama-url', 'http://127.0.0.1.evil.example:11434');
+    await click('#ollama-connect');
+    await sleep(300);
+    check('a lookalike loopback host is refused in the page', (await text('#ollama-status')) === STRINGS.en['error.not-loopback']);
+    await typeInto('#ollama-url', 'http://127.0.0.1:11434');
+    await analyze();
+    check('Ollama mode without a model shows an error and no silent baseline result', (await text('#input-error')) === STRINGS.en['error.bad-model'] && !(await cdp.eval(`Boolean(document.getElementById('mode-badge'))`)));
+    await click('input[name=mode][value=baseline]');
+
+    // Reduced motion.
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    check('prefers-reduced-motion is honoured', await cdp.eval(`matchMedia('(prefers-reduced-motion: reduce)').matches && getComputedStyle(document.querySelector('.btn')).transitionDuration === '0s'`));
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+    check('no horizontal overflow at 1440 px', (await overflow()) <= 0, `${await overflow()} px`);
+
+    // ---------- mobile ----------
+    await viewport(390, 844, true);
+    await load();
+    await pickSample('course-selection');
+    await analyze();
+    check('no horizontal overflow at 390 px', (await overflow()) <= 0, `${await overflow()} px ${await overflowCulprits()}`);
+    const small = await cdp.eval(`(() => {
+      const bad = [];
+      const targets = [...document.querySelectorAll('#app button, #app select, #app textarea, #app input[type=text], #app a')];
+      for (const el of targets) {
+        if (el.closest('[hidden]') || getComputedStyle(el).display === 'none' || el.classList.contains('skip')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        if (r.width < 44 || r.height < 44) bad.push((el.id || el.className || el.tagName) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+      }
+      for (const input of document.querySelectorAll('#app input[type=checkbox], #app input[type=radio]')) {
+        if (input.closest('[hidden]') || getComputedStyle(input).display === 'none') continue;
+        const row = input.closest('label, li');
+        const r = (row || input).getBoundingClientRect();
+        if (r.height < 44) bad.push('row of ' + (input.id || input.name) + ' ' + Math.round(r.height));
+      }
+      return bad;
+    })()`);
+    check('every touch target is at least 44 x 44 px on mobile', small.length === 0, small.slice(0, 5).join(', '));
+    await cdp.eval('window.scrollTo(0, 0); true');
+    await shot('mobile-en-top');
+    await cdp.eval(`document.getElementById('results').scrollIntoView(); true`);
+    await shot('mobile-en-results');
+    await setLang('es');
+    check('no horizontal overflow at 390 px in Spanish', (await overflow()) <= 0, `${await overflow()} px ${await overflowCulprits()}`);
+    await cdp.eval(`document.getElementById('results').scrollIntoView(); true`);
+    await shot('mobile-es-results');
+
+    await sleep(300);
+    check('zero console errors or warnings', errors.console.length === 0, errors.console.slice(0, 3).join(' | '));
+    check('zero page exceptions', errors.exceptions.length === 0, errors.exceptions.slice(0, 3).join(' | '));
+    check('zero failed requests', errors.failed.length === 0, errors.failed.slice(0, 3).join(' | '));
+    check('zero HTTP error responses', errors.badStatus.length === 0, errors.badStatus.slice(0, 3).join(' | '));
+    check('zero external requests', errors.external.length === 0, errors.external.slice(0, 3).join(' | '));
+  } catch (error) {
+    check('audit ran to completion', false, String(error && error.stack || error).slice(0, 600));
+  } finally {
+    if (cdp) { try { await cdp.send('Browser.close'); } catch { /* already closing */ } }
+    if (chrome && chrome.exitCode === null && chrome.signalCode === null) {
+      const timer = setTimeout(() => { try { chrome.kill('SIGKILL'); } catch { /* gone */ } }, 8000);
+      if (!cdp) { try { chrome.kill('SIGTERM'); } catch { /* gone */ } }
+      await exited;
+      clearTimeout(timer);
+    }
+    server.close();
+    console.log(`artifacts: ${updateArtifacts ? 'docs/evidence (updated) and ' : ''}temp folder (removed after the run)`);
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    check('Chrome shut down and the temp profile was removed', !fs.existsSync(tmpRoot));
+  }
+  const passed = results.filter((r) => r.ok).length;
+  console.log(`\nbrowser audit: ${passed}/${results.length} checks passed`);
+  process.exit(failures ? 1 : 0);
+}
+
+main();
