@@ -2158,3 +2158,126 @@ test('short acronym plurals normalize without swallowing short words', () => {
     assertSummaryAndActionReason(verifySummaryAndAction(`Do not bring the ${word}. Bring ID.`, `Bring the ${word}.`), 'polarity-conflict');
   }
 });
+
+test('mixed conditional branches cannot lend each other a main or condition clause', () => {
+  for (const source of [
+    'Bring a passport if you do not bring ID; do not bring a passport if you bring ID.',
+    'Bring a passport if you do not bring ID, and do not bring a passport if you bring ID.',
+    'Bring a passport if you do not bring ID, but do not bring a passport if you bring ID.'
+  ]) {
+    for (const claim of [
+      'Bring a passport if you bring ID.',
+      'Do not bring a passport if you do not bring ID.'
+    ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+
+    for (const claim of [
+      'Bring a passport if you do not bring ID.',
+      'Do not bring a passport if you bring ID.',
+      'If you do not bring ID, bring a passport.',
+      'If you bring ID, do not bring a passport.'
+    ]) assertSummaryAndActionVerify(verifySummaryAndAction(source, claim));
+  }
+
+  const sentenceSource = 'Bring a passport if you do not bring ID. Do not bring a passport if you bring ID.';
+  const sentenceSentences = splitSentences(sentenceSource);
+  for (const claim of [
+    'Bring a passport if you bring ID.',
+    'Do not bring a passport if you do not bring ID.'
+  ]) {
+    const r = verifySummaryLine({ text: claim, sources: sentenceSentences.map((s) => s.n) }, sentenceSentences);
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'polarity-conflict');
+  }
+});
+
+test('conditional clauses compare negation on ordinary finite verbs', () => {
+  for (const [source, claim] of [
+    ['Do not bring a passport unless you have ID.', 'Do not bring a passport unless you do not have ID.'],
+    ['Do not bring a passport unless you do not have ID.', 'Do not bring a passport unless you have ID.'],
+    ['Do not bring a passport if you have ID.', 'Do not bring a passport if you do not have ID.'],
+    ['Do not bring a passport if you do not have ID.', 'Do not bring a passport if you have ID.'],
+    ['Do not bring a passport unless you are enrolled.', 'Do not bring a passport unless you are not enrolled.'],
+    ['Do not bring a passport unless you are not enrolled.', 'Do not bring a passport unless you are enrolled.'],
+    ['Do not bring a passport if you live in Texas.', 'Do not bring a passport if you do not live in Texas.'],
+    ['Do not bring a passport unless you qualify.', 'Do not bring a passport unless you do not qualify.'],
+    ['Do not bring a passport if you are a minor.', 'Do not bring a passport if you are not a minor.'],
+    ['Do not bring a passport if it is signed.', 'Do not bring a passport if it is not signed.'],
+    ['Do not bring a passport if you need help.', 'Do not bring a passport if you do not need help.'],
+    ['Do not bring a passport if you have ID.', "Do not bring a passport if you don't have ID."],
+    ['Do not bring a passport if you have ID.', 'Do not bring a passport if you cannot have ID.'],
+    ['Do not bring a passport if you have ID.', 'Do not bring a passport if you never have ID.'],
+    ['Do not bring a passport if you have ID.', 'Do not bring a passport if you have no ID.']
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+
+  for (const text of [
+    'Do not bring a passport unless you have ID.',
+    'Do not bring a passport unless you do not have ID.',
+    'Do not bring a passport if you have ID.',
+    'Do not bring a passport if you do not have ID.',
+    'Do not bring a passport unless you are enrolled.',
+    'Do not bring a passport unless you are not enrolled.'
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction(text, text));
+});
+
+test('explicit relative clauses after determiners do not hide matrix polarity', () => {
+  for (const [source, claim] of [
+    ['Do not bring the ID.', 'Bring the ID that the office does not use online.'],
+    ['Do not sign the form.', 'Sign the form that a clerk did not sign.'],
+    ['Do not bring the form.', 'Bring the form that your school does not accept.'],
+    ['Bring the ID.', 'Do not bring the ID that the office does not use online.']
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+
+  for (const [subject, predicate] of [
+    ['the office', 'does not use online'],
+    ['a clerk', 'did not sign'],
+    ['an office', 'does not accept'],
+    ['this office', 'does not accept'],
+    ['your school', 'does not accept'],
+    ['our office', 'does not accept'],
+    ['their office', 'does not accept'],
+    ['my school', 'does not accept'],
+    ['any office', 'does not accept']
+  ]) {
+    assertSummaryAndActionReason(verifySummaryAndAction('Do not bring the form.', `Bring the form that ${subject} ${predicate}.`), 'polarity-conflict');
+  }
+
+  for (const text of [
+    'Bring the ID that the office does not use online.',
+    'Do not bring the ID that the office does not use online.',
+    'Sign the form that a clerk did not sign.',
+    'Bring the form that your school does not accept.'
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction(text, text));
+});
+
+test('complement clauses carry directive polarity instead of becoming relatives', () => {
+  for (const claim of [
+    'Make sure you do not sign the form.',
+    'Make sure that you do not sign the form.',
+    'Ensure you do not sign the form.',
+    'Be sure that you do not sign the form.',
+    'Confirm you do not sign the form.',
+    'Verify you do not sign the form.',
+    'Remember you do not sign the form.',
+    'Note you do not sign the form.',
+    'Check you do not sign the form.',
+    'Know you do not sign the form.',
+    'Understand you do not sign the form.',
+    'See you do not sign the form.',
+    'Please note you do not sign the form.',
+    'Keep in mind you do not sign the form.',
+    'Make sure the form is not signed.'
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction('Do not sign the form.', claim));
+
+  for (const [source, claim] of [
+    ['Do not sign the form.', 'Make sure you sign the form.'],
+    ['Sign the form.', 'Make sure you do not sign the form.'],
+    ['Sign the form.', 'Ensure you do not sign the form.'],
+    ['Do not sign the form.', 'Make sure the form is signed.'],
+    ['Sign the form.', 'Make sure the form is not signed.'],
+    ['Do not bring the ID.', "Bring the ID you don't use online."],
+    ['Do not check the form.', 'Check the form you did not sign.']
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+
+  assertSummaryAndActionVerify(verifySummaryAndAction('Sign the form.', 'Make sure you sign the form.'));
+  assertSummaryAndActionVerify(verifySummaryAndAction('Sign the form.', 'Make sure the form is signed.'));
+});

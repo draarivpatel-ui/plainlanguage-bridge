@@ -716,10 +716,78 @@ function embeddedPredicateAt(tokens, subjectIndex) {
   return false;
 }
 
+const COMPLEMENT_DIRECTIVE_WORDS = new Set([
+  'ensure', 'ensures', 'ensured', 'confirm', 'confirms', 'confirmed', 'verify', 'verifies', 'verified', 'remember', 'remembers',
+  'remembered', 'note', 'notes', 'noted', 'check', 'checks', 'checked', 'know', 'knows', 'knew', 'understand', 'understands',
+  'understood', 'see', 'sees', 'saw'
+]);
+const COMPLEMENT_REPORTING_WORDS = new Set([
+  'state', 'states', 'stated', 'indicate', 'indicates', 'indicated', 'show', 'shows', 'showed', 'say', 'says', 'said', 'tell', 'tells', 'told'
+]);
+const COMPLEMENT_DETERMINER_WORDS = new Set(['a', 'an', 'the', 'this', 'that', 'these', 'those', 'your', 'my', 'our', 'their', 'his', 'her', 'its']);
+const COMPLEMENT_NOUN_CAPABLE_WORDS = new Set(['note', 'notes', 'check', 'checks', 'show', 'shows', 'state', 'states']);
+const RELATIVE_MARKERS = new Set(['that', 'which', 'who', 'whom', 'whose']);
+
+function complementLexicalPredicate(tokens, end, words) {
+  if (end < 0 || !words.has(tokens[end].w)) return false;
+  const before = tokens[end - 1]?.w;
+  if (before && COMPLEMENT_DETERMINER_WORDS.has(before)) return false;
+  if (COMPLEMENT_NOUN_CAPABLE_WORDS.has(tokens[end].w)) {
+    for (let i = end - 1; i >= Math.max(0, end - 4); i -= 1) {
+      if (COMPLEMENT_DETERMINER_WORDS.has(tokens[i].w)) return false;
+    }
+  }
+  return true;
+}
+
+function complementPredicateBefore(tokens, index) {
+  const end = index - 1;
+  if (end < 0) return null;
+  const w = tokens[end].w;
+  const one = tokens[end - 1]?.w;
+  const two = tokens[end - 2]?.w;
+  if (w === 'sure' && one === 'make') return { directive: true };
+  if (w === 'sure' && ['be', 'am', 'is', 'are', 'was', 'were'].includes(one)) return { directive: true };
+  if (w === 'mind' && one === 'in' && two === 'keep') return { directive: true };
+  if (w === 'note' && one === 'please') return { directive: true };
+  if (complementLexicalPredicate(tokens, end, COMPLEMENT_DIRECTIVE_WORDS)) return { directive: true };
+  if (complementLexicalPredicate(tokens, end, COMPLEMENT_REPORTING_WORDS)) return { directive: false };
+  return null;
+}
+
+function finiteClauseStartAt(tokens, start, zeroComplement = false) {
+  const first = tokens[start]?.w;
+  if (!first || EMBEDDED_FINITE_WORDS.has(first) || ACTION_WORDS.has(first) || POSITIVE_STATE.has(first) || NEGATIVE_STATE.has(first)
+    || RELATIVE_MARKERS.has(first) || ['not', 'never', 'no'].includes(first)) return false;
+  for (let i = start + 1; i < Math.min(tokens.length, start + 7); i += 1) {
+    const w = tokens[i].w;
+    if (RELATIVE_MARKERS.has(w)) return false;
+    if (EMBEDDED_FINITE_WORDS.has(w) || polarityGovernorWord(w) || EMBEDDED_PAST_PARTICIPLES.has(w)) return true;
+    if (zeroComplement && i > start + 1 && EMBEDDED_ZERO_SUBJECTS.has(w)) return false;
+  }
+  return false;
+}
+
+function directiveComplementStart(tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].w === 'that') {
+      const predicate = complementPredicateBefore(tokens, i);
+      if (predicate?.directive && finiteClauseStartAt(tokens, i + 1)) return tokens[i + 1].start;
+    }
+    const predicate = complementPredicateBefore(tokens, i);
+    if (predicate?.directive && finiteClauseStartAt(tokens, i, true)) return tokens[i].start;
+  }
+  return -1;
+}
+
+function complementThatAt(tokens, markerIndex) {
+  if (tokens[markerIndex]?.w !== 'that') return false;
+  return Boolean(complementPredicateBefore(tokens, markerIndex) && finiteClauseStartAt(tokens, markerIndex + 1));
+}
+
 function explicitRelativeHasPredicate(tokens, markerIndex) {
-  const next = tokens[markerIndex + 1]?.w;
-  if (!next || ['a', 'an', 'the', 'this', 'that', 'these', 'those'].includes(next)) return false;
-  for (let i = markerIndex + 1; i < Math.min(tokens.length, markerIndex + 6); i += 1) {
+  if (!tokens[markerIndex + 1]) return false;
+  for (let i = markerIndex + 1; i < Math.min(tokens.length, markerIndex + 7); i += 1) {
     const w = tokens[i].w;
     if (EMBEDDED_FINITE_WORDS.has(w) || polarityGovernorWord(w) || EMBEDDED_PAST_PARTICIPLES.has(w)) return true;
     if (EMBEDDED_ZERO_SUBJECTS.has(w) && embeddedPredicateAt(tokens, i)) return true;
@@ -758,10 +826,12 @@ function matrixStateTokenAfter(tokens, start) {
 
 function matrixClauseParts(text) {
   const { normalized, tokens } = polarityTokensWithOffsets(text);
+  const complementStart = directiveComplementStart(tokens);
+  if (complementStart >= 0) return { matrixText: normalized.slice(complementStart), embeddedText: '', complement: true };
   let span = null;
   for (let i = 0; i < tokens.length; i += 1) {
     const w = tokens[i].w;
-    if (['that', 'which', 'who', 'whom', 'whose'].includes(w) && explicitRelativeHasPredicate(tokens, i)) {
+    if (RELATIVE_MARKERS.has(w) && !complementThatAt(tokens, i) && explicitRelativeHasPredicate(tokens, i)) {
       if (governorBefore(tokens, i) >= 0) span = [tokens[i].start, normalized.length];
       else {
         const matrixStart = matrixStateTokenAfter(tokens, i);
@@ -792,8 +862,12 @@ function matrixClauseParts(text) {
 
 function matrixInstructionPolarityCore(text) {
   const parts = matrixClauseParts(text);
+  let matrix = instructionPolarityCore(parts.matrixText);
+  if (parts.complement && !matrix.positive && !matrix.negative) {
+    matrix = conditionalFiniteNegative(parts.matrixText) ? { positive: false, negative: true } : { positive: true, negative: false };
+  }
   return {
-    matrix: instructionPolarityCore(parts.matrixText),
+    matrix,
     embedded: instructionPolarityCore(parts.embeddedText)
   };
 }
@@ -947,11 +1021,51 @@ function polarityRelated(claimText, clauseText) {
   return overlap.length > 1 || (claimWords.size === 1 && clauseWords.size === 1) || clauseQualifiers.length === 0;
 }
 
+const CONDITIONAL_NEGATIVE_CONTRACTIONS = new Set([
+  "don't", 'dont', "doesn't", 'doesnt', "didn't", 'didnt', "isn't", 'isnt', "aren't", 'arent', "wasn't", 'wasnt', "weren't", 'werent',
+  "haven't", 'havent', "hasn't", 'hasnt', "hadn't", 'hadnt', "won't", 'wont', "wouldn't", 'wouldnt', "shouldn't", 'shouldnt',
+  "couldn't", 'couldnt', "can't", 'cant', 'cannot', "mustn't", 'mustnt', "needn't", 'neednt', "shan't", 'shant', "ain't", 'aint'
+]);
+const CONDITIONAL_CONTENT_STOP = new Set([
+  ...CONDITIONAL_NEGATIVE_CONTRACTIONS,
+  'a', 'an', 'and', 'any', 'are', 'as', 'at', 'be', 'been', 'being', 'but', 'by', 'can', 'could', 'did', 'do', 'does', 'for', 'from',
+  'had', 'has', 'have', 'he', 'her', 'here', 'hers', 'him', 'his', 'i', 'if', 'in', 'into', 'is', 'it', 'its', 'may', 'me', 'might',
+  'must', 'my', 'never', 'no', 'not', 'of', 'on', 'or', 'our', 'ours', 'shall', 'she', 'should', 'so', 'than', 'that', 'the', 'their',
+  'theirs', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'through', 'to', 'unless', 'until', 'us', 'was', 'we', 'were',
+  'which', 'while', 'who', 'whom', 'whose', 'will', 'with', 'without', 'would', 'yet', 'you', 'your', 'yours'
+]);
+
+function conditionalFiniteNegative(text) {
+  const words = wordsOf(text);
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i];
+    if (CONDITIONAL_NEGATIVE_CONTRACTIONS.has(w) || w === 'not' || w === 'never') return true;
+    if (w === 'no' && !['later', 'longer'].includes(words[i + 1])) return true;
+  }
+  return false;
+}
+
+function conditionalContentWords(text) {
+  const surfaces = wordSurfacesOf(text);
+  const out = new Set();
+  for (const surface of surfaces) {
+    const w = surface.toLowerCase();
+    if (!CONDITIONAL_CONTENT_STOP.has(w)) out.add(polarityWordKey(w, surface));
+  }
+  return out;
+}
+
+function conditionalContentRelated(a, b) {
+  const aWords = conditionalContentWords(a);
+  const bWords = conditionalContentWords(b);
+  return [...aWords].some((w) => bWords.has(w));
+}
+
 function scopedClauses(text) {
   if (typeof text !== 'string' || !text) return [];
   const sentences = splitSentences(text);
   const ranges = sentences.length ? sentences : [{ text, start: 0, end: text.length }];
-  return ranges.flatMap((sentence) => {
+  return ranges.flatMap((sentence, sentenceIndex) => {
     const clauses = splitClauses(sentence.text).map((c) => {
       const raw = instructionPolarity(c.text);
       const matrixPolarity = matrixInstructionPolarityCore(c.text);
@@ -969,7 +1083,9 @@ function scopedClauses(text) {
         embeddedPolarity: singlePolarityValue(embeddedRaw),
         localPolarity,
         role: isCondition ? 'condition' : 'main',
-        conditionType: isCondition ? c.boundary : null
+        conditionType: isCondition ? c.boundary : null,
+        finiteNegative: isCondition ? conditionalFiniteNegative(c.text) : null,
+        sentenceIndex
       };
     });
     const attachedMainPolarity = (index) => {
@@ -1023,7 +1139,11 @@ function localPolarityCompatible(a, b) {
 
 function supportingRoleMatch(cc, sc) {
   if (sc.role !== cc.role) return false;
-  if (cc.role === 'condition' && sc.conditionType !== cc.conditionType) return false;
+  if (cc.role === 'condition') {
+    if (sc.conditionType !== cc.conditionType) return false;
+    if (cc.finiteNegative !== null && sc.finiteNegative !== null && cc.finiteNegative !== sc.finiteNegative
+      && conditionalContentRelated(cc.text, sc.text)) return false;
+  }
   return localPolarityCompatible(cc, sc);
 }
 
@@ -1035,8 +1155,96 @@ function supportingStructuralMatch(cc, sc) {
   return supportingRoleMatch(cc, sc) && embeddedPolarityCompatible(cc, sc);
 }
 
+function hardConditionalBoundary(clause) {
+  return clause.boundary === ';' || clause.boundary === 'contrast';
+}
+
+function andSeparatesConditionalStatements(clauses, index) {
+  let leftHasCondition = false;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (clauses[i].role === 'condition') leftHasCondition = true;
+    if (hardConditionalBoundary(clauses[i])) break;
+  }
+  let rightHasCondition = false;
+  for (let i = index; i < clauses.length; i += 1) {
+    if (i > index && hardConditionalBoundary(clauses[i])) break;
+    if (clauses[i].role === 'condition') rightHasCondition = true;
+  }
+  return leftHasCondition && rightHasCondition;
+}
+
+function conditionalBranchPairs(clauses) {
+  const bySentence = new Map();
+  for (const clause of clauses) {
+    const key = clause.sentenceIndex ?? 0;
+    if (!bySentence.has(key)) bySentence.set(key, []);
+    bySentence.get(key).push(clause);
+  }
+  const pairs = [];
+  for (const sentenceClauses of bySentence.values()) {
+    const groups = [];
+    for (let i = 0; i < sentenceClauses.length; i += 1) {
+      const clause = sentenceClauses[i];
+      const startsGroup = i === 0 || hardConditionalBoundary(clause)
+        || (clause.boundary === 'and' && andSeparatesConditionalStatements(sentenceClauses, i));
+      if (startsGroup) groups.push([]);
+      groups[groups.length - 1].push(clause);
+    }
+    for (const group of groups) {
+      for (let i = 0; i < group.length; i += 1) {
+        if (group[i].role !== 'condition') continue;
+        let main = null;
+        for (let j = i - 1; j >= 0; j -= 1) {
+          if (group[j].role === 'main') {
+            main = group[j];
+            break;
+          }
+        }
+        if (!main) {
+          for (let j = i + 1; j < group.length; j += 1) {
+            if (group[j].role === 'main') {
+              main = group[j];
+              break;
+            }
+          }
+        }
+        if (main) pairs.push({ main, condition: group[i] });
+      }
+    }
+  }
+  return pairs;
+}
+
+function conditionalPartRelated(cc, sc) {
+  if (cc.role === 'condition' && sc.role === 'condition') {
+    return polarityRelated(cc.text, sc.text) || conditionalContentRelated(cc.text, sc.text);
+  }
+  return polarityRelated(cc.text, sc.text);
+}
+
+function conditionalPairSupports(claimPair, sourcePair) {
+  return conditionalPartRelated(claimPair.main, sourcePair.main)
+    && conditionalPartRelated(claimPair.condition, sourcePair.condition)
+    && supportingStructuralMatch(claimPair.main, sourcePair.main)
+    && supportingStructuralMatch(claimPair.condition, sourcePair.condition);
+}
+
+function conditionalBranchConflict(claimClauses, sourceClauses) {
+  const claimPairs = conditionalBranchPairs(claimClauses);
+  const sourcePairs = conditionalBranchPairs(sourceClauses);
+  if (!claimPairs.length || !sourcePairs.length) return false;
+  for (const claimPair of claimPairs) {
+    if (sourcePairs.some((sourcePair) => conditionalPairSupports(claimPair, sourcePair))) continue;
+    const partlyRelated = sourcePairs.some((sourcePair) => conditionalPartRelated(claimPair.main, sourcePair.main)
+      || conditionalPartRelated(claimPair.condition, sourcePair.condition));
+    if (partlyRelated) return true;
+  }
+  return false;
+}
+
 function structuralRoleConflict(cc, sourceClauses) {
-  const related = sourceClauses.filter((sc) => polarityRelated(cc.text, sc.text));
+  const related = sourceClauses.filter((sc) => polarityRelated(cc.text, sc.text)
+    || (cc.role === 'condition' && sc.role === 'condition' && conditionalContentRelated(cc.text, sc.text)));
   if (!related.length) return false;
   if (cc.role === 'condition') {
     const conditions = related.filter((sc) => sc.role === 'condition');
@@ -1059,6 +1267,7 @@ export function polarityConflict(claimText, citedText) {
   const source = instructionPolarity(citedText);
   const sourcePositive = source.positive && !source.negative;
   const sourceNegative = source.negative && !source.positive;
+  if (conditionalBranchConflict(claimClauses, sourceClauses)) return true;
   for (const cc of claimClauses) {
     if (structuralRoleConflict(cc, sourceClauses)) return true;
     const polarities = cc.polarity ? [cc.polarity] : [];
