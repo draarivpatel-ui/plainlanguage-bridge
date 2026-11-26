@@ -1687,3 +1687,134 @@ test('plural nouns before ing stay heads while singular compounds stay modifiers
   assertPolarityQuarantines(r, ['Bring a school ID card', 'School ID card']);
   assert.deepEqual(extractBaseline(school).documents.map((x) => x.text), ['School transcript']);
 });
+
+test('relative clauses never cancel a main clause prohibition', () => {
+  const text = 'Do not submit a birth certificate to a school that requires payment.';
+  const action = 'Submit a birth certificate to a school that requires payment';
+  assert.deepEqual(instructionPolarity(text), { positive: false, negative: true });
+  let r = analyzeGroundingText(text, [action], ['Birth certificate'], [action]);
+  assert.equal(r.verified.summary.length, 0);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', action],
+    ['actions', action],
+    ['documents', 'Birth certificate']
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+  assert.deepEqual(extractBaseline(text).documents.map((x) => x.text), []);
+
+  const exemption = 'A birth certificate is not required.';
+  const claim = 'The school requires a birth certificate.';
+  r = analyzeGroundingText(exemption, [claim], [], [claim]);
+  assert.equal(r.verified.summary.length, 0);
+  assert.equal(r.verified.actions.length, 0);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', claim],
+    ['actions', claim]
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+});
+
+test('unless conditions inherit a main clause prohibition', () => {
+  for (const text of [
+    'Do not submit the consent form unless a birth certificate is missing.',
+    'Do not submit the consent form unless you really need a copy.',
+    'Do not submit the consent form unless we require it.',
+    'Do not submit a birth certificate unless additional needs arise.',
+    'No entregue el formulario a menos que lo necesite.',
+    'No entregue el formulario salvo que lo necesite.'
+  ]) assert.equal(splitClauses(text)[1]?.boundary, 'unless', text);
+
+  const conditionalObject = 'Do not submit the consent form unless a birth certificate is missing.';
+  const birthAction = 'Submit a birth certificate';
+  const consentAction = 'Submit the consent form';
+  let r = analyzeGroundingText(
+    conditionalObject,
+    [birthAction, consentAction],
+    ['Birth certificate', 'Consent form'],
+    [birthAction, consentAction]
+  );
+  assert.equal(r.verified.summary.length, 0);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), []);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', birthAction],
+    ['summary', consentAction],
+    ['actions', birthAction],
+    ['actions', consentAction],
+    ['documents', 'Birth certificate'],
+    ['documents', 'Consent form']
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+  assert.deepEqual(extractBaseline(conditionalObject).documents.map((x) => x.text), []);
+
+  for (const [text, action, document] of [
+    ['Do not submit the consent form unless you really need a copy.', 'Submit the consent form', 'Consent form'],
+    ['Do not submit the consent form unless we require it.', 'Submit the consent form', 'Consent form'],
+    ['Do not submit a birth certificate unless additional needs arise.', 'Submit a birth certificate', 'Birth certificate']
+  ]) {
+    r = analyzeGroundingText(text, [action], [document], [action]);
+    assert.equal(r.verified.summary.length, 0, text);
+    assert.deepEqual(verifiedActionAndDocumentTexts(r), [], text);
+    assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+      ['summary', action],
+      ['actions', action],
+      ['documents', document]
+    ], text);
+    assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'), text);
+    assert.deepEqual(extractBaseline(text).documents.map((x) => x.text), [], text);
+  }
+});
+
+test('synonym adjectives before gerund compounds are not plural heads', () => {
+  const photographic = 'Do not submit photographic printing forms; submit photos.';
+  let r = analyzeGroundingText(
+    photographic,
+    ['Submit photos', 'Submit photographic printing forms'],
+    ['Photos', 'Photographic printing forms'],
+    ['Submit photos', 'Submit photographic printing forms']
+  );
+  assert.deepEqual(r.verified.summary.map((x) => x.text), ['Submit photos']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Submit photos', 'Photos']);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', 'Submit photographic printing forms'],
+    ['actions', 'Submit photographic printing forms'],
+    ['documents', 'Photographic printing forms']
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  const singular = 'Do not submit photo printing forms; submit photos.';
+  r = analyzeGroundingText(
+    singular,
+    ['Submit photos.', 'Submit photo printing forms'],
+    ['Photos', 'Photo printing forms'],
+    ['Submit photos.', 'Submit photo printing forms']
+  );
+  assert.deepEqual(r.verified.summary.map((x) => x.text), ['Submit photos.']);
+  assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Submit photos.', 'Photos']);
+  assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+    ['summary', 'Submit photo printing forms'],
+    ['actions', 'Submit photo printing forms'],
+    ['documents', 'Photo printing forms']
+  ]);
+  assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'));
+
+  for (const text of [
+    'Do not submit photos identifying street addresses; submit the form.',
+    'Do not submit photos showing your address; submit the form.'
+  ]) {
+    r = analyzeGroundingText(
+      text,
+      ['Submit photos', 'Submit the form'],
+      ['Photos', 'Form'],
+      ['Submit photos', 'Submit the form']
+    );
+    assert.deepEqual(r.verified.summary.map((x) => x.text), ['Submit the form'], text);
+    assert.deepEqual(verifiedActionAndDocumentTexts(r), ['Submit the form', 'Form'], text);
+    assert.deepEqual(r.unverified.map((x) => [x.section, x.text]), [
+      ['summary', 'Submit photos'],
+      ['actions', 'Submit photos'],
+      ['documents', 'Photos']
+    ], text);
+    assert.ok(r.unverified.every((x) => x.reason === 'polarity-conflict'), text);
+  }
+});

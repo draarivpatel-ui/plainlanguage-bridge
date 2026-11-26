@@ -104,9 +104,10 @@ export function splitSentences(text) {
   return out;
 }
 
-const CLAUSE_CONTRAST = String.raw`(?:but|however|while|although|though|except|unless|a\s+menos\s+que|salvo\s+que|pero|sin\s+embargo|aunque)`;
+const CLAUSE_UNLESS = String.raw`(?:unless|a\s+menos\s+que|salvo\s+que)`;
+const CLAUSE_CONTRAST = String.raw`(?:but|however|while|although|though|except|pero|sin\s+embargo|aunque)`;
 const CLAUSE_YET = String.raw`[,;]?\s*\byet\b`;
-const CLAUSE_BOUNDARY_RE = new RegExp(String.raw`${CLAUSE_YET}|;|,|\b(?:and|${CLAUSE_CONTRAST})\b`, 'i');
+const CLAUSE_BOUNDARY_RE = new RegExp(String.raw`${CLAUSE_YET}|;|,|\b(?:and|${CLAUSE_UNLESS}|${CLAUSE_CONTRAST})\b`, 'i');
 const CLAUSE_FINITE_RE = /\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would|due|required|prohibited|closes?|opens?|ends?|starts?|begins?)\b/i;
 const YET_NEGATION_BEFORE_RE = /(?:\b(?:not|never|no|hardly|scarcely)|n't)\b(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
 const YET_AUXILIARY_BEFORE_RE = /(?:\b(?:is|are|was|were|be|been|being|do|does|did|have|has|had|must|should|shall|may|might|can|could|will|would)|n't)(?:\s+(?:quite|really|still|even|just|fully|truly|already|officially|actually|currently|strictly|necessarily))*\s*$/i;
@@ -128,7 +129,8 @@ function clauseBoundaryKind(token) {
   const t = token.toLowerCase().replace(/\s+/g, ' ');
   if (t === ';' || t === ',') return t;
   if (/\byet\b/.test(t)) return 'yet';
-  return t === 'and' ? 'and' : 'contrast';
+  if (t === 'and') return 'and';
+  return /^(?:unless|a menos que|salvo que)$/.test(t) ? 'unless' : 'contrast';
 }
 
 function isAdverbialYet(text, segmentStart, matchStart, matchEnd, token) {
@@ -194,7 +196,7 @@ function clauseBoundaryEnd(text, from) {
 }
 
 function clauseBoundaryStart(text, segmentStart, matchStart, tokenKind) {
-  if (tokenKind !== 'and' && tokenKind !== 'contrast') return matchStart;
+  if (tokenKind !== 'and' && tokenKind !== 'contrast' && tokenKind !== 'unless') return matchStart;
   let i = matchStart - 1;
   while (i >= segmentStart && /\s/.test(text[i])) i -= 1;
   return i >= segmentStart && (text[i] === ',' || text[i] === ';') ? i : matchStart;
@@ -230,7 +232,7 @@ export function splitClauses(text) {
       scan = m.end;
       continue;
     }
-    if ((m.kind === 'and' || m.kind === 'contrast') && !text.slice(start, m.index).trim()) {
+    if ((m.kind === 'and' || m.kind === 'contrast' || m.kind === 'unless') && !text.slice(start, m.index).trim()) {
       scan = m.end;
       continue;
     }
@@ -621,7 +623,9 @@ function instructionPolarityAt(words, index) {
   return null;
 }
 
-export function instructionPolarity(text) {
+const RELATIVE_CLAUSE_MARKER_RE = /\b(?:that|which|who|whom|whose)\b/i;
+
+function instructionPolarityCore(text) {
   const words = wordsOf(text);
   const out = { positive: false, negative: false };
   words.forEach((w, i) => {
@@ -630,6 +634,16 @@ export function instructionPolarity(text) {
   });
   if (EXEMPTION_PHRASE_RE.test(words.join(' '))) out.negative = true;
   return out;
+}
+
+export function instructionPolarity(text) {
+  const source = String(text || '');
+  const relMatch = RELATIVE_CLAUSE_MARKER_RE.exec(source);
+  if (relMatch && relMatch.index > 0) {
+    const mainPol = instructionPolarityCore(source.slice(0, relMatch.index));
+    if (mainPol.negative && !mainPol.positive) return mainPol;
+  }
+  return instructionPolarityCore(source);
 }
 
 function controlledYetPolarity(text) {
@@ -731,7 +745,8 @@ function polarityFollowingWordCanBeNoun(next, rawNext = next, nextNext, rawNextN
   const raw = rawNext || next;
   if (POLARITY_POST_NOMINAL_WORDS.has(raw) || POLARITY_POST_NOMINAL_PARTICIPLES.has(raw)) return false;
   if (raw.endsWith('ing')) {
-    if (rawW !== w) return false;
+    const isPlural = rawW.length > 3 && rawW.endsWith('s') && !rawW.endsWith('ss');
+    if (isPlural) return false;
     return Boolean(nextNext && !POLARITY_MATCH_STOP.has(nextNext) && !POLARITY_POST_NOMINAL_WORDS.has(rawNextNext) && !POLARITY_POST_NOMINAL_PARTICIPLES.has(rawNextNext)
       && (POLARITY_GENERIC_OBJECT_WORDS.has(nextNext) || POLARITY_COMPOUND_HEAD_NOUNS.has(nextNext)));
   }
