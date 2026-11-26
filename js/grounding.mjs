@@ -281,19 +281,44 @@ function closingQuoteFor(ch) {
 }
 
 function apostropheInsideWord(text, index) {
-  return text[index] === "'" && /[A-Za-z]/.test(text[index - 1] || '') && /[A-Za-z]/.test(text[index + 1] || '');
+  return text[index] === "'" && /[A-Za-z0-9]/.test(text[index - 1] || '') && /[A-Za-z0-9]/.test(text[index + 1] || '');
+}
+
+function straightSingleQuoteClosing(text, index) {
+  return text[index] === "'" && !apostropheInsideWord(text, index);
+}
+
+function hasStraightSingleQuoteClosing(text, from) {
+  for (let i = from; i < text.length; i += 1) {
+    if (straightSingleQuoteClosing(text, i)) return true;
+  }
+  return false;
+}
+
+function openingQuoteAt(text, index) {
+  const ch = text[index];
+  if (ch === "'") {
+    if (/[A-Za-z0-9]/.test(text[index - 1] || '')) return null;
+    if (!/\S/.test(text[index + 1] || '')) return null;
+    return hasStraightSingleQuoteClosing(text, index + 1) ? "'" : null;
+  }
+  if (ch === '‘' && !text.includes('’', index + 1)) return null;
+  return closingQuoteFor(ch);
+}
+
+function quoteClosesAt(text, index, closing) {
+  if (text[index] !== closing) return false;
+  return closing !== "'" || !apostropheInsideWord(text, index);
 }
 
 function insideQuotedText(text, index) {
   let closing = null;
   for (let i = 0; i < index; i += 1) {
-    const ch = text[i];
     if (closing) {
-      if (ch === closing) closing = null;
+      if (quoteClosesAt(text, i, closing)) closing = null;
       continue;
     }
-    if (apostropheInsideWord(text, i)) continue;
-    closing = closingQuoteFor(ch);
+    closing = openingQuoteAt(text, i);
   }
   return Boolean(closing);
 }
@@ -310,10 +335,10 @@ function topLevelSemicolonIndexes(text) {
     if (indexInsideSpans(i, spans)) continue;
     const ch = text[i];
     if (closing) {
-      if (ch === closing) closing = null;
+      if (quoteClosesAt(text, i, closing)) closing = null;
       continue;
     }
-    if (!apostropheInsideWord(text, i)) closing = closingQuoteFor(ch);
+    closing = openingQuoteAt(text, i);
     if (!closing && ch === ';') out.push(i);
   }
   return out;
@@ -1008,6 +1033,82 @@ function controlledYetPolarity(text) {
   return null;
 }
 
+const EMBEDDED_NEGATION_COPULAS = new Set(['is', 'are', 'was', 'were', 'be', 'been', 'being']);
+const EMBEDDED_NEGATION_COPULA_CONTRACTIONS = new Set(["isn't", 'isnt', "aren't", 'arent', "wasn't", 'wasnt', "weren't", 'werent']);
+const EMBEDDED_NEGATION_ADVERBS = new Set([...NEED_INTERVENING_ADVERBS, 'fully', 'officially', 'strictly', 'necessarily', 'yet']);
+const EMBEDDED_ATTRIBUTE_DETERMINERS = new Set(['a', 'an', 'the', 'this', 'that', 'these', 'those']);
+const EMBEDDED_ATTRIBUTE_SCAN_STOP = new Set([
+  'about', 'after', 'at', 'because', 'before', 'by', 'for', 'from', 'in', 'into', 'of', 'on', 'through', 'to', 'under', 'until', 'with', 'without',
+  'am', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'do', 'does', 'did', 'have', 'has', 'had', 'must', 'should', 'shall', 'may', 'might',
+  'can', 'could', 'will', 'would'
+]);
+
+function embeddedAttributeCandidate(w) {
+  return POLARITY_PURE_ADJECTIVES.has(w) || EMBEDDED_PAST_PARTICIPLES.has(w)
+    || /(?:ed|en|able|ible|al|ic|ive|ous|ary|ory|ate|ile)$/.test(w);
+}
+
+function embeddedCopulaNegationEnd(words, index) {
+  if (EMBEDDED_NEGATION_COPULA_CONTRACTIONS.has(words[index])) return index + 1;
+  if (!EMBEDDED_NEGATION_COPULAS.has(words[index])) return -1;
+  let end = index + 1;
+  while (EMBEDDED_NEGATION_ADVERBS.has(words[end])) end += 1;
+  return ['not', 'never'].includes(words[end]) ? end + 1 : -1;
+}
+
+function embeddedAttributeHasFollowingContent(words, index, end) {
+  for (let i = index + 1; i < end; i += 1) {
+    const w = words[i];
+    if (EMBEDDED_NEGATION_ADVERBS.has(w) || EMBEDDED_ATTRIBUTE_DETERMINERS.has(w) || w === 'and' || w === 'or') continue;
+    if (EMBEDDED_ATTRIBUTE_SCAN_STOP.has(w)) return false;
+    return true;
+  }
+  return false;
+}
+
+function embeddedNegatedAttributeKeys(text) {
+  const surfaces = wordSurfacesOf(text);
+  const words = surfaces.map((w) => w.toLowerCase());
+  const out = new Set();
+  for (let i = 0; i < words.length; i += 1) {
+    let start = embeddedCopulaNegationEnd(words, i);
+    if (start < 0) continue;
+    while (EMBEDDED_NEGATION_ADVERBS.has(words[start])) start += 1;
+    const end = Math.min(words.length, start + 6);
+    let sawDeterminer = false;
+    for (let j = start; j < end; j += 1) {
+      const w = words[j];
+      if (EMBEDDED_ATTRIBUTE_DETERMINERS.has(w)) {
+        sawDeterminer = true;
+        continue;
+      }
+      if (EMBEDDED_NEGATION_ADVERBS.has(w) || w === 'and' || w === 'or') continue;
+      if (EMBEDDED_ATTRIBUTE_SCAN_STOP.has(w)) break;
+      if (!embeddedAttributeCandidate(w)) break;
+      if (!sawDeterminer || embeddedAttributeHasFollowingContent(words, j, end)) out.add(polarityWordKey(w, surfaces[j]));
+    }
+  }
+  return out;
+}
+
+function matrixTokenLocallyNegated(words, index) {
+  const prev = words[index - 1];
+  const before = words[index - 2];
+  if (['not', 'never', 'no', 'non'].includes(prev) || EMBEDDED_NEGATION_COPULA_CONTRACTIONS.has(prev)) return true;
+  return EMBEDDED_NEGATION_ADVERBS.has(prev)
+    && (['not', 'never', 'no', 'non'].includes(before) || EMBEDDED_NEGATION_COPULA_CONTRACTIONS.has(before));
+}
+
+function matrixAffirmativeTokenKeys(text) {
+  const surfaces = wordSurfacesOf(text);
+  const words = surfaces.map((w) => w.toLowerCase());
+  const affirmative = new Set();
+  for (let i = 0; i < words.length; i += 1) {
+    if (!matrixTokenLocallyNegated(words, i)) affirmative.add(polarityWordKey(words[i], surfaces[i]));
+  }
+  return affirmative;
+}
+
 const POLARITY_MATCH_STOP = new Set([
   ...ACTION_WORDS, ...NEGATIVE_STATE, ...POSITIVE_STATE,
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'but', 'by', 'can', 'cannot', "can't", 'cant', 'could', 'did', 'do', 'does', "don't", 'dont',
@@ -1221,6 +1322,8 @@ function scopedClauses(text) {
       const embeddedRaw = matrixPolarity.embedded;
       const localPolarity = controlledYetPolarity(c.text) || singlePolarityValue(matrixRaw) || singlePolarityValue(raw);
       const embeddedText = matrixParts.embeddedText.trim();
+      const localNegative = isCondition ? conditionalFiniteNegative(matrixParts.matrixText) : null;
+      const matrixAffirmativeTokens = matrixAffirmativeTokenKeys(matrixParts.matrixText);
       return {
         ...c,
         start: sentence.start + c.start,
@@ -1230,11 +1333,13 @@ function scopedClauses(text) {
         embeddedRaw,
         embeddedText,
         embeddedNegative: isCondition && embeddedText ? conditionalFiniteNegative(embeddedText) : null,
+        embeddedNegatedAttributes: embeddedNegatedAttributeKeys(matrixParts.embeddedText),
         embeddedPolarity: singlePolarityValue(embeddedRaw),
         localPolarity,
         role: isCondition ? 'condition' : 'main',
         conditionType: isCondition ? c.boundary : null,
-        finiteNegative: isCondition ? conditionalFiniteNegative(matrixParts.matrixText) : null,
+        effectiveConditionNegative: isCondition && localNegative !== null ? (c.boundary === 'unless' ? !localNegative : localNegative) : null,
+        matrixAffirmativeTokens,
         sentenceIndex
       };
     });
@@ -1304,15 +1409,25 @@ function localPolarityCompatible(a, b) {
 function supportingRoleMatch(cc, sc) {
   if (sc.role !== cc.role) return false;
   if (cc.role === 'condition') {
-    if (sc.conditionType !== cc.conditionType) return false;
-    if (cc.finiteNegative !== null && sc.finiteNegative !== null && cc.finiteNegative !== sc.finiteNegative
-      && conditionalContentRelated(cc.text, sc.text)) return false;
+    if (cc.effectiveConditionNegative !== null && sc.effectiveConditionNegative !== null
+      && cc.effectiveConditionNegative !== sc.effectiveConditionNegative) return false;
     if (!conditionalConditionAligned(cc.text, sc.text)) return false;
   }
   return localPolarityCompatible(cc, sc);
 }
 
+function embeddedNegatedMatrixConflict(a, b) {
+  for (const token of a.embeddedNegatedAttributes || []) {
+    if (b.matrixAffirmativeTokens?.has(token)) return true;
+  }
+  for (const token of b.embeddedNegatedAttributes || []) {
+    if (a.matrixAffirmativeTokens?.has(token)) return true;
+  }
+  return false;
+}
+
 function embeddedPolarityCompatible(a, b) {
+  if (embeddedNegatedMatrixConflict(a, b)) return false;
   if (a.embeddedPolarity && b.embeddedPolarity && a.embeddedPolarity !== b.embeddedPolarity) return false;
   if (a.embeddedText && b.embeddedText && a.embeddedNegative !== null && b.embeddedNegative !== null
     && a.embeddedNegative !== b.embeddedNegative) return false;
@@ -1410,12 +1525,13 @@ function conditionalBranchConflict(claimClauses, sourceClauses) {
       supported: conditionalPairSupports(claimPair, sourcePair)
     }));
     const oppositeToClaim = (candidate) => polarityValuesOpposite(claimMainPolarity, clausePolarityValue(candidate.sourcePair.main));
-    if (candidates.some((candidate) => candidate.mainRelated && candidate.stats.exact && oppositeToClaim(candidate))) return true;
+    const sameEffectiveCase = (candidate) => claimPair.condition.effectiveConditionNegative === candidate.sourcePair.condition.effectiveConditionNegative;
+    if (candidates.some((candidate) => candidate.mainRelated && candidate.stats.exact && sameEffectiveCase(candidate) && oppositeToClaim(candidate))) return true;
     const supported = candidates.filter((candidate) => candidate.supported);
     if (supported.length) {
       const bestSupportedOverlap = Math.max(...supported.map((candidate) => candidate.stats.overlap));
       const higherOpposite = candidates.some((candidate) => candidate.mainRelated && !candidate.supported
-        && candidate.stats.overlap > bestSupportedOverlap && oppositeToClaim(candidate));
+        && candidate.stats.overlap > bestSupportedOverlap && sameEffectiveCase(candidate) && oppositeToClaim(candidate));
       if (!higherOpposite) continue;
       return true;
     }

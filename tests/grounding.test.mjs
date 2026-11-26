@@ -2369,3 +2369,85 @@ test('stopword-only conditions fall back to normalized raw condition text', () =
     ['Bring a passport if so.', 'Bring a passport if not.']
   ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
 });
+
+test('negated embedded relative attributes conflict with affirmative matrix attributes', () => {
+  const expiredSource = 'Do not bring a passport unless you have ID that is not expired.';
+  assertSummaryAndActionReason(verifySummaryAndAction(
+    expiredSource,
+    'Do not bring a passport unless you have an expired ID.'
+  ), 'polarity-conflict');
+  assertSummaryAndActionReason(verifySummaryAndAction(
+    'Do not bring a passport unless you have an expired ID.',
+    'Do not bring a passport unless you have ID that is not expired.'
+  ), 'polarity-conflict');
+
+  for (const [source, claim] of [
+    ['Do not bring a passport unless you have a form that was not signed.', 'Do not bring a passport unless you have a signed form.'],
+    ['Do not bring a passport unless you have a signed form.', 'Do not bring a passport unless you have a form that was not signed.'],
+    ['Do not bring a passport unless you have ID which is not valid.', 'Do not bring a passport unless you have a valid ID.'],
+    ['Do not bring a passport unless you have a valid ID.', 'Do not bring a passport unless you have ID which is not valid.'],
+    ['Bring ID that is not expired.', 'Bring an expired ID.'],
+    ['Bring an expired ID.', 'Bring ID that is not expired.']
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+
+  for (const claim of [
+    'Do not bring a passport unless you have ID that is not expired.',
+    'Do not bring a passport unless you have ID.'
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction(expiredSource, claim));
+  for (const claim of [
+    'Bring ID that is not expired.',
+    'Bring ID not expired.',
+    'Bring non-expired ID.',
+    'Bring unexpired ID.'
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction('Bring ID that is not expired.', claim));
+});
+
+test('plural possessive apostrophes do not hide semicolon branch boundaries', () => {
+  for (const apostrophe of ["'", '’']) {
+    for (const possessor of ['parents', 'students', 'applicants']) {
+      const possessive = `${possessor}${apostrophe}`;
+      const source = `Bring a passport if you do not bring your ${possessive} ID; if you bring your ${possessive} ID, do not bring a passport.`;
+      assert.deepEqual(splitClauses(source).map((c) => [c.text, c.segmentId]), [
+        ['Bring a passport', 0],
+        [`you do not bring your ${possessive} ID`, 0],
+        [`you bring your ${possessive} ID`, 1],
+        ['do not bring a passport.', 1]
+      ]);
+      assertSummaryAndActionReason(verifySummaryAndAction(
+        source,
+        `Bring a passport if you bring your ${possessive} ID.`
+      ), 'polarity-conflict');
+      assertSummaryAndActionVerify(verifySummaryAndAction(
+        source,
+        `Do not bring a passport if you bring your ${possessive} ID.`
+      ));
+    }
+  }
+
+  for (const quoted of ['Do not write "A; B"; bring ID.', "Do not write 'A; B'; bring ID."]) {
+    assert.deepEqual(splitClauses(quoted).map((c) => [c.text, c.segmentId]), [
+      [quoted.slice(0, quoted.indexOf('; bring ID.')), 0],
+      ['bring ID.', 1]
+    ]);
+  }
+  assert.deepEqual(splitClauses("Do not write 'A; B; bring ID.").map((c) => [c.text, c.segmentId]), [
+    ["Do not write 'A", 0],
+    ['B', 1],
+    ['bring ID.', 2]
+  ]);
+});
+
+test('if and unless branches use logical condition polarity', () => {
+  const source = 'Sign the consent form if you agree; do not sign the consent form unless you agree.';
+  for (const claim of [
+    'Sign the consent form if you agree.',
+    'Do not sign the consent form unless you agree.',
+    'Do not sign the consent form if you do not agree.'
+  ]) assertSummaryAndActionVerify(verifySummaryAndAction(source, claim));
+
+  for (const claim of [
+    'Do not sign the consent form if you agree.',
+    'Sign the consent form unless you agree.',
+    'Sign the consent form if you do not agree.'
+  ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
+});
