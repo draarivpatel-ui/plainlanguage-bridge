@@ -2451,3 +2451,13 @@ test('if and unless branches use logical condition polarity', () => {
     'Sign the consent form if you do not agree.'
   ]) assertSummaryAndActionReason(verifySummaryAndAction(source, claim), 'polarity-conflict');
 });
+
+test('citation quotes must match on whole-word edges', () => {
+  const decoy = splitSentences('The design the format committee meets on Tuesday.');
+  const bad = verifyClaim({ text: 'Sign the form.', source: 1, quote: 'sign the form' }, decoy);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.reason, 'quote-not-in-source');
+  const real = splitSentences('Sign the form by Friday.');
+  const good = verifyClaim({ text: 'Sign the form by Friday.', source: 1, quote: 'Sign the form by Friday' }, real);
+  assert.equal(good.ok, true);
+});

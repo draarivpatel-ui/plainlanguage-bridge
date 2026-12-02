@@ -40,6 +40,24 @@ export function normalizeForMatch(input) {
   return s;
 }
 
+// Normalized substring matching for citations, with word edges. Without the edge check a quote
+// such as "sign the form" can be fabricated from the middle of "design the format".
+function includesNormalizedQuote(haystack, needle) {
+  if (!needle) return false;
+  let at = 0;
+  while (at <= haystack.length) {
+    const index = haystack.indexOf(needle, at);
+    if (index === -1) return false;
+    const before = index === 0 ? '' : haystack[index - 1];
+    const afterIndex = index + needle.length;
+    const after = afterIndex >= haystack.length ? '' : haystack[afterIndex];
+    const edge = (ch) => ch === '' || !/[\p{L}\p{N}_]/u.test(ch);
+    if (edge(before) && edge(after)) return true;
+    at = index + 1;
+  }
+  return false;
+}
+
 function wordBefore(text, dotIndex) {
   let i = dotIndex - 1;
   while (i >= 0 && /[A-Za-z.]/.test(text[i])) i -= 1;
@@ -1624,8 +1642,8 @@ export function verifyClaim(claim, sentences) {
   let cited = sentences.find((s) => s.n === idx);
   if (!cited) return { ok: false, reason: 'bad-source-index' };
   let corrected = false;
-  if (!normalizeForMatch(cited.text).includes(nq)) {
-    const hits = sentences.filter((s) => normalizeForMatch(s.text).includes(nq));
+  if (!includesNormalizedQuote(normalizeForMatch(cited.text), nq)) {
+    const hits = sentences.filter((s) => includesNormalizedQuote(normalizeForMatch(s.text), nq));
     if (hits.length !== 1) return { ok: false, reason: 'quote-not-in-source' };
     corrected = true;
     idx = hits[0].n;

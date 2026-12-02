@@ -23,6 +23,14 @@ test('finds numeric dates and attaches a time', () => {
   assert.match(d.time, /9:30/);
 });
 
+test('a clock time in a multi-date sentence attaches to the nearest date only', () => {
+  const dates = findDates('Register by May 1 and the workshop begins May 8 at 6:00 p.m.');
+  const may1 = dates.find((d) => d.month === 4 && d.day === 1);
+  const may8 = dates.find((d) => d.month === 4 && d.day === 8);
+  assert.equal(may1.time, undefined);
+  assert.match(may8.time, /6:00/);
+});
+
 test('ignores impossible dates', () => {
   assert.deepEqual(findDates('Room 13/40 and March 45.'), []);
 });

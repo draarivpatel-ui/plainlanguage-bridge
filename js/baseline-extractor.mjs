@@ -166,7 +166,27 @@ export function findDates(sentence) {
   }
   out.sort((a, b) => a.index - b.index);
   const time = TIME_RE.exec(sentence);
-  if (time && out.length) out[0].time = time[0];
+  if (time && out.length) {
+    // Attach the first clock time to the nearest date edge, never automatically to the first
+    // date in the sentence. In a multi-date sentence the first date may be a deadline while the
+    // time belongs to a later event date.
+    let best = null;
+    let bestDistance = Infinity;
+    let tied = false;
+    for (const d of out) {
+      const dateEnd = d.index + d.raw.length;
+      const timeEnd = time.index + time[0].length;
+      const distance = time.index >= dateEnd ? time.index - dateEnd : timeEnd <= d.index ? d.index - timeEnd : 0;
+      if (distance < bestDistance) {
+        best = d;
+        bestDistance = distance;
+        tied = false;
+      } else if (distance === bestDistance) {
+        tied = true;
+      }
+    }
+    if (best && !tied) best.time = time[0];
+  }
   return out;
 }
 
