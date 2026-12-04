@@ -39,7 +39,7 @@ The hardest problem was preventing plausible but unsupported text from becoming 
 
 ## Accomplishments
 
-The project ships a working zero-install baseline, bilingual UI text, eight purpose-written sample notices, sentence-level citation highlighting, a privacy redaction flow, strict local-only networking rules, a printable output path, and a one-click judge demo that proves the real analyzer, bilingual grounding checks, missing-detail detection, and in-page self-tests above the fold. The repository includes a 433-test unit suite, an eight-check in-page self-test, and a 143-check browser audit described in the README, all aimed at keeping claims honest and reproducible.
+The project ships a working zero-install baseline, bilingual UI text, eight purpose-written sample notices, sentence-level citation highlighting, a privacy redaction flow, strict local-only networking rules, a printable output path, and a one-click judge demo that proves the real analyzer, bilingual grounding checks, missing-detail detection, and in-page self-tests above the fold. The repository includes a 435-test unit suite, an eight-check in-page self-test, and a 143-check browser audit described in the README, all aimed at keeping claims honest and reproducible.
 
 ## What we learned
 

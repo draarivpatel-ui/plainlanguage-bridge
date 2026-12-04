@@ -25,6 +25,9 @@ const FILES = walk(ROOT);
 const rel = (p) => path.relative(ROOT, p);
 const read = (p) => fs.readFileSync(p, 'utf8');
 const JS = FILES.filter((p) => rel(p).startsWith('js' + path.sep));
+// The social preview image is named by its first-party absolute URL because link crawlers need one;
+// the page itself never requests it.
+const PREVIEW_IMAGE = 'https://aariv.xyz/plainlanguage-bridge/docs/og-preview.png';
 
 test('the scan covers the source tree', () => {
   for (const f of ['index.html', 'css/style.css', 'js/app.mjs', 'README.md', 'package.json']) assert.ok(FILES.map(rel).includes(f.split('/').join(path.sep)), f);
@@ -73,7 +76,7 @@ test('no external URLs in page files', () => {
   // Reserved documentation hosts (RFC 2606, RFC 5737) appear only as refused examples in the self-test.
   const RESERVED_TEST_HOST = /(^|\.)example(\.org)?$|^203\.0\.113\.\d+$/;
   for (const f of [...JS, path.join(ROOT, 'index.html'), path.join(ROOT, 'css', 'style.css')]) {
-    for (const m of read(f).matchAll(/\bhttps?:\/\/([^/:\s"'`)]+)/g)) assert.ok(allowedHosts.has(m[1]) || m[1].startsWith('$') || RESERVED_TEST_HOST.test(m[1]), `${rel(f)} links to ${m[1]}`);
+    for (const m of read(f).replaceAll(PREVIEW_IMAGE, '').matchAll(/\bhttps?:\/\/([^/:\s"'`)]+)/g)) assert.ok(allowedHosts.has(m[1]) || m[1].startsWith('$') || RESERVED_TEST_HOST.test(m[1]), `${rel(f)} links to ${m[1]}`);
   }
 });
 
@@ -294,4 +297,38 @@ test('the TAP parser reads only the final summary block', () => {
   assert.equal(parseFinalTapSummary('# pass 1\nok 1 x\n'), null);
   const decoy = parseFinalTapSummary('# tests 99\n# suites 0\n# pass 99\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1\nok 1 real\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2\n');
   assert.equal(decoy.tests, 1);
+});
+
+// ---------- social preview card ----------
+
+function metaContent(html, key) {
+  for (const tag of html.matchAll(/<meta\s[^>]*>/gi)) {
+    const attrs = Object.fromEntries(
+      [...tag[0].matchAll(/([a-z:-]+)="([^"]*)"/gi)].map((m) => [m[1].toLowerCase(), m[2]])
+    );
+    if (attrs.property === key || attrs.name === key) return attrs.content;
+  }
+  return undefined;
+}
+
+test('index.html points og:image and twitter:image at the absolute first-party preview', () => {
+  const html = read(path.join(ROOT, 'index.html'));
+  assert.equal(metaContent(html, 'og:image'), PREVIEW_IMAGE);
+  assert.equal(metaContent(html, 'twitter:image'), PREVIEW_IMAGE);
+  assert.equal(metaContent(html, 'twitter:card'), 'summary_large_image');
+  assert.equal(metaContent(html, 'og:image:width'), '1200');
+  assert.equal(metaContent(html, 'og:image:height'), '630');
+  // Pages publishes the repository root, so the URL path must be the committed file path.
+  assert.equal(new URL(PREVIEW_IMAGE).pathname, '/plainlanguage-bridge/docs/og-preview.png');
+});
+
+test('docs/og-preview.png is a committed 1200 x 630 PNG', () => {
+  const file = path.join(ROOT, 'docs', 'og-preview.png');
+  assert.ok(fs.statSync(file).size > 1000, 'preview image is present and not a stub');
+  const png = fs.readFileSync(file);
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], 'png signature');
+  assert.equal(png.toString('ascii', 12, 16), 'IHDR', 'first chunk is IHDR');
+  assert.equal(png.readUInt32BE(16), 1200, 'width');
+  assert.equal(png.readUInt32BE(20), 630, 'height');
+  assert.equal(png.toString('ascii', png.length - 8, png.length - 4), 'IEND', 'png is complete');
 });
