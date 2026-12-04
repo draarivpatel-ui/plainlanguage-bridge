@@ -28,6 +28,8 @@ const JS = FILES.filter((p) => rel(p).startsWith('js' + path.sep));
 // The social preview image is named by its first-party absolute URL because link crawlers need one;
 // the page itself never requests it.
 const PREVIEW_IMAGE = 'https://aariv.xyz/plainlanguage-bridge/docs/og-preview.png';
+// The canonical page address in og:url is link-crawler metadata as well; the page never requests it.
+const SITE_URL = 'https://aariv.xyz/plainlanguage-bridge/';
 
 test('the scan covers the source tree', () => {
   for (const f of ['index.html', 'css/style.css', 'js/app.mjs', 'README.md', 'package.json']) assert.ok(FILES.map(rel).includes(f.split('/').join(path.sep)), f);
@@ -76,7 +78,7 @@ test('no external URLs in page files', () => {
   // Reserved documentation hosts (RFC 2606, RFC 5737) appear only as refused examples in the self-test.
   const RESERVED_TEST_HOST = /(^|\.)example(\.org)?$|^203\.0\.113\.\d+$/;
   for (const f of [...JS, path.join(ROOT, 'index.html'), path.join(ROOT, 'css', 'style.css')]) {
-    for (const m of read(f).replaceAll(PREVIEW_IMAGE, '').matchAll(/\bhttps?:\/\/([^/:\s"'`)]+)/g)) assert.ok(allowedHosts.has(m[1]) || m[1].startsWith('$') || RESERVED_TEST_HOST.test(m[1]), `${rel(f)} links to ${m[1]}`);
+    for (const m of read(f).replaceAll(PREVIEW_IMAGE, '').replaceAll(SITE_URL, '').matchAll(/\bhttps?:\/\/([^/:\s"'`)]+)/g)) assert.ok(allowedHosts.has(m[1]) || m[1].startsWith('$') || RESERVED_TEST_HOST.test(m[1]), `${rel(f)} links to ${m[1]}`);
   }
 });
 
