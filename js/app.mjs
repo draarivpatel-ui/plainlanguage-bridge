@@ -13,6 +13,15 @@ import { runSelfTests } from './selftest.mjs';
 const $ = (id) => document.getElementById(id);
 const PRINT_CAPS = { summary: 3, actions: 4, cautions: 2, deadlines: 3, documents: 3, contacts: 3, unverified: 2, cited: 5 };
 const PRINT_TEXT_MAX = 130;
+const JUDGE_EXPECTED_MISSING = ['cost'];
+const JUDGE_DEMO_NOTICE = `Brindlewood Independent School District Health Services
+Student Vision and Hearing Screening Clinic
+
+The district will provide a vision and hearing screening clinic program for students in grades 1, 3, 5, and 7 on Tuesday, October 14 in the school health room.
+A parent or guardian who does not want a student screened must submit a written opt-out note to the school nurse by Friday, October 10.
+Students who wear glasses or hearing aids should bring them on the screening day.
+Screening results will be sent home with students after review by the campus nurse.
+Questions may be directed to the Health Services Office at 555-555-0188.`;
 
 const state = {
   lang: 'en',
@@ -30,7 +39,9 @@ const state = {
   scanTimer: null,
   runs: 0,
   requestSeq: 0,
-  ollamaSeq: 0
+  ollamaSeq: 0,
+  judgeSeq: 0,
+  judge: { status: 'idle', running: false, result: null }
 };
 
 function el(tag, attrs = {}, ...children) {
@@ -74,6 +85,7 @@ function renderStatic() {
   renderCharCount();
   renderBrowserStatus();
   renderOllama();
+  renderJudge();
 }
 
 function renderCharCount() {
@@ -447,6 +459,109 @@ function renderResults() {
   renderPrint();
 }
 
+// ---------- judge proof demo ----------
+
+function sameStringList(a, b) {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function judgeMetricText(key, vars) {
+  return tr(key, vars);
+}
+
+function renderJudge() {
+  const card = $('judge-card');
+  if (!card) return;
+  const j = state.judge;
+  card.classList.toggle('is-pass', j.status === 'pass');
+  card.classList.toggle('is-running', j.status === 'running');
+  card.classList.toggle('is-fail', j.status === 'fail');
+  $('judge-status').textContent = tr(`judge.status.${j.status}`);
+  $('judge-demo').textContent = j.running ? tr('judge.running') : tr('judge.run');
+  $('judge-demo').disabled = j.running;
+  const r = j.result;
+  if (!r) {
+    $('judge-summary').textContent = tr(j.status === 'running' ? 'judge.summary.running' : 'judge.summary.idle');
+    for (const id of ['notice', 'engine', 'grounding', 'missing', 'selftest']) $(`judge-metric-${id}`).textContent = tr('judge.value.pending');
+    $('judge-checks').replaceChildren();
+    return;
+  }
+  $('judge-summary').textContent = tr(j.status === 'pass' ? 'judge.summary.pass' : 'judge.summary.fail', {
+    items: r.groundedTotal,
+    unverified: r.unverifiedTotal,
+    selftest: r.selftestPassed
+  });
+  $('judge-metric-notice').textContent = judgeMetricText('judge.value.notice');
+  $('judge-metric-engine').textContent = judgeMetricText('judge.value.engine');
+  $('judge-metric-grounding').textContent = judgeMetricText('judge.value.grounding', { items: r.groundedTotal, unverified: r.unverifiedTotal });
+  $('judge-metric-missing').textContent = judgeMetricText('judge.value.missing', { missing: r.missingCount });
+  $('judge-metric-selftest').textContent = judgeMetricText('judge.value.selftest', { passed: r.selftestPassed, total: r.selftestTotal });
+  $('judge-checks').replaceChildren(...r.checks.map((check) => el('li', { class: check.ok ? 'is-pass' : 'is-fail', dataset: { judgeCheck: check.id } },
+    el('span', { class: 'judge-check-mark', text: tr(check.ok ? 'judge.check.pass' : 'judge.check.fail') }),
+    el('span', { text: tr(`judge.check.${check.id}`) }))));
+}
+
+async function runJudgeDemo() {
+  if (state.busy || state.judge.running) return;
+  const seq = ++state.judgeSeq;
+  state.judge = { status: 'running', running: true, result: null };
+  renderJudge();
+  let result = null;
+  try {
+    for (const radio of document.querySelectorAll('input[name="mode"]')) radio.checked = radio.value === MODES.BASELINE;
+    state.mode = MODES.BASELINE;
+    renderOllama();
+    loadText(JUDGE_DEMO_NOTICE, null);
+    await runAnalysis();
+    const analyses = {};
+    for (const lang of ['en', 'es']) analyses[lang] = await analyzeNotice(JUDGE_DEMO_NOTICE, { mode: MODES.BASELINE, lang });
+    const selftest = await runSelfTests();
+    if (seq !== state.judgeSeq) return;
+    const en = analyses.en;
+    const es = analyses.es;
+    const groundedTotal = (en.ok ? groundedCount(en) : 0) + (es.ok ? groundedCount(es) : 0);
+    const unverifiedTotal = (en.ok ? en.unverified.length : 1) + (es.ok ? es.unverified.length : 1);
+    const missingCount = en.ok ? en.missing.length : 0;
+    const selftestPassed = selftest.filter((x) => x.ok).length;
+    const checks = [
+      { id: 'notice', ok: $('notice-input').value === JUDGE_DEMO_NOTICE && JUDGE_DEMO_NOTICE.length > 500 },
+      { id: 'analyzer', ok: Boolean(en.ok && es.ok && state.result && state.result.mode === MODES.BASELINE) },
+      { id: 'grounding', ok: Boolean(en.ok && es.ok && groundedTotal > 0 && unverifiedTotal === 0) },
+      { id: 'missing', ok: Boolean(en.ok && es.ok && sameStringList(en.missing, JUDGE_EXPECTED_MISSING) && sameStringList(es.missing, JUDGE_EXPECTED_MISSING)) },
+      { id: 'selftest', ok: selftest.length === 8 && selftestPassed === selftest.length }
+    ];
+    const ok = checks.every((check) => check.ok);
+    result = {
+      groundedTotal,
+      unverifiedTotal,
+      missingCount,
+      selftestPassed,
+      selftestTotal: selftest.length,
+      checks
+    };
+    state.judge = { status: ok ? 'pass' : 'fail', running: false, result };
+  } catch (error) {
+    if (seq !== state.judgeSeq) return;
+    result = {
+      groundedTotal: 0,
+      unverifiedTotal: 1,
+      missingCount: 0,
+      selftestPassed: 0,
+      selftestTotal: 8,
+      checks: [
+        { id: 'notice', ok: false },
+        { id: 'analyzer', ok: false },
+        { id: 'grounding', ok: false },
+        { id: 'missing', ok: false },
+        { id: 'selftest', ok: false }
+      ]
+    };
+    state.judge = { status: 'fail', running: false, result };
+  }
+  renderJudge();
+  announce(tr(`judge.status.${state.judge.status}`));
+}
+
 // ---------- one-page print sheet ----------
 
 function clip(text) {
@@ -575,6 +690,7 @@ function boot() {
   });
   $('redact-btn').addEventListener('click', redactChecked);
   $('analyze-btn').addEventListener('click', runAnalysis);
+  $('judge-demo').addEventListener('click', runJudgeDemo);
   $('ollama-connect').addEventListener('click', connectOllama);
   for (const eventName of ['input', 'change']) $('ollama-url').addEventListener(eventName, clearOllamaVerification);
   for (const radio of document.querySelectorAll('input[name="mode"]')) {

@@ -34,6 +34,29 @@
 
   <p class="authority" id="authority" role="note" data-i18n="authority">Check the original notice before acting. Simplifications are reading aids, not official district or legal advice.</p>
 
+  <section class="judge-hero" aria-labelledby="judge-heading">
+    <div class="judge-copy">
+      <h2 id="judge-heading" data-i18n="judge.heading">Judge the proof, not the promise</h2>
+      <p class="judge-problem" data-i18n="judge.problem">Dense school and medical notices bury deadlines, forms and contacts that families cannot afford to miss.</p>
+      <button type="button" class="btn btn-primary btn-judge" id="judge-demo" data-i18n="judge.run">Run 30s Judge Demo</button>
+    </div>
+    <section class="judge-card" id="judge-card" aria-labelledby="judge-card-heading" aria-live="polite">
+      <div class="judge-card-head">
+        <h3 id="judge-card-heading" data-i18n="judge.card.heading">Live proof verdict</h3>
+        <span class="judge-status" id="judge-status" data-i18n="judge.status.idle">Ready</span>
+      </div>
+      <p class="judge-summary" id="judge-summary" data-i18n="judge.summary.idle">One click loads a dense school health notice, runs the offline analyzer in English and Spanish, checks missing details, and runs the in-page self-test proof.</p>
+      <dl class="judge-metrics">
+        <div><dt data-i18n="judge.metric.notice">Demo notice</dt><dd id="judge-metric-notice">-</dd></div>
+        <div><dt data-i18n="judge.metric.engine">Real engine</dt><dd id="judge-metric-engine">-</dd></div>
+        <div><dt data-i18n="judge.metric.grounding">Grounding proof</dt><dd id="judge-metric-grounding">-</dd></div>
+        <div><dt data-i18n="judge.metric.missing">Missing-detail detector</dt><dd id="judge-metric-missing">-</dd></div>
+        <div><dt data-i18n="judge.metric.selftest">Self-test proof</dt><dd id="judge-metric-selftest">-</dd></div>
+      </dl>
+      <ul class="judge-checks" id="judge-checks"></ul>
+    </section>
+  </section>
+
   <main class="layout">
    <div class="col col-left">
     <section class="panel panel-input" aria-labelledby="input-heading">

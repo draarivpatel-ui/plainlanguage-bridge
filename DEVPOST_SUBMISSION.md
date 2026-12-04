@@ -11,13 +11,13 @@ PlainLanguage Bridge turns dense school and community notices into plain English
 
 ## 60-second judge demo script
 
-1. **0-8 s:** Open the live demo. Point to the `English` and `Español` buttons and the persistent warning, "Check the original notice before acting."
-2. **8-20 s:** In `Sample notice`, choose `Library Teen Coding Workshop Registration`, click `Load sample`, keep `Offline Rule-Based Baseline: No AI Model Connected` selected, and click `Simplify notice`.
-3. **20-35 s:** In `Plain-language reading`, point to the `Engine` badge, the grounded-item count, and the `What to do`, `Dates and deadlines`, `Documents`, and `Contacts` sections.
-4. **35-43 s:** Click a `Source S#` badge. The matching sentence is highlighted in `Original notice, numbered`, showing that the checklist is grounded rather than free-floating text.
-5. **43-50 s:** Point to `Missing or uncertain`: this sample states that the notice does not say whether it costs money. Explain that claims failing quote, date, number, URL, or negation checks move to `Unverified / Cannot Verify From Source`.
-6. **50-56 s:** Click `Try the privacy check`; the `Personal details found` panel appears. Click `Redact Detected Personal Details` and point out the masked redaction tokens before analysis.
-7. **56-60 s:** Click `Run self-test` and point to the eight in-page checks covering redaction, grounding, malformed output, loopback refusal, empty input, sample parity, and language parity.
+1. **0-12 s:** Open the live demo and click `Run 30s Judge Demo` above the fold. The demo loads a dense school vision and hearing screening notice, runs the real offline analyzer in English and Spanish, checks the missing-detail detector, runs the in-page proof checks, and fills the live proof verdict card.
+2. **12-22 s:** Point to the verdict card: the dense notice loaded, the deterministic analyzer completed in both languages, every shown item stayed source-grounded, the expected missing cost flag appeared, and all eight in-page proof checks passed.
+3. **22-34 s:** In `Plain-language reading`, point to the `Engine` badge, the grounded-item count, and the `What to do`, `Dates and deadlines`, `Documents`, and `Contacts` sections.
+4. **34-42 s:** Click a `Source S#` badge. The matching sentence is highlighted in `Original notice, numbered`, showing that the checklist is grounded rather than free-floating text.
+5. **42-49 s:** Point to `Missing or uncertain`. Explain that claims failing quote, date, number, URL, or negation checks move to `Unverified / Cannot Verify From Source`.
+6. **49-56 s:** Click `Try the privacy check`; the `Personal details found` panel appears. Click `Redact Detected Personal Details` and point out the masked redaction tokens before analysis.
+7. **56-60 s:** Point to the `English` and `Español` buttons and the persistent warning, "Check the original notice before acting."
 
 ## Inspiration
 
@@ -39,7 +39,7 @@ The hardest problem was preventing plausible but unsupported text from becoming 
 
 ## Accomplishments
 
-The project ships a working zero-install baseline, bilingual UI text, eight purpose-written sample notices, sentence-level citation highlighting, a privacy redaction flow, strict local-only networking rules, and a printable output path. The repository includes a 433-test unit suite, an eight-check in-page self-test, and a 143-check browser audit described in the README, all aimed at keeping claims honest and reproducible.
+The project ships a working zero-install baseline, bilingual UI text, eight purpose-written sample notices, sentence-level citation highlighting, a privacy redaction flow, strict local-only networking rules, a printable output path, and a one-click judge demo that proves the real analyzer, bilingual grounding checks, missing-detail detection, and in-page self-tests above the fold. The repository includes a 433-test unit suite, an eight-check in-page self-test, and a 143-check browser audit described in the README, all aimed at keeping claims honest and reproducible.
 
 ## What we learned
 

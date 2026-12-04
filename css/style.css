@@ -145,6 +145,41 @@ textarea { width: 100%; resize: vertical; line-height: 1.5; font-size: 0.98rem; 
 .error { color: var(--bad-ink); font-weight: 600; margin: 12px 0 0; min-height: 1.2em; }
 .error:empty { min-height: 0; margin: 0; }
 
+.judge-hero {
+  display: grid; grid-template-columns: minmax(0, 5fr) minmax(300px, 7fr); gap: 20px; align-items: stretch;
+  margin: 0 0 24px; padding: 18px; background: var(--surface); border: 1px solid var(--rule); border-radius: 10px;
+}
+.judge-copy { display: grid; align-content: center; gap: 10px; min-width: 0; }
+.judge-copy h2 { margin: 0; }
+.judge-problem { font-size: 1.05rem; font-weight: 650; color: var(--ink); margin: 0; max-width: 44rem; }
+.btn-judge { margin-top: 4px; max-width: 320px; }
+.judge-card {
+  min-width: 0; padding: 14px 16px; border: 2px solid var(--rule-strong); border-left: 6px solid var(--accent);
+  border-radius: 8px; background: var(--paper);
+}
+.judge-card.is-pass { border-color: var(--ok-ink); }
+.judge-card.is-running { border-color: var(--warn-rule); }
+.judge-card.is-fail { border-color: var(--bad-ink); }
+.judge-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.judge-card-head h3 { margin: 0; }
+.judge-status {
+  display: inline-block; min-height: 28px; padding: 3px 10px; border-radius: 999px;
+  border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); font-weight: 700; font-size: 0.88rem;
+}
+.judge-card.is-pass .judge-status { border-color: var(--ok-ink); color: var(--ok-ink); }
+.judge-card.is-running .judge-status { border-color: var(--warn-rule); color: var(--warn-ink); background: var(--warn-bg); }
+.judge-card.is-fail .judge-status { border-color: var(--bad-ink); color: var(--bad-ink); background: var(--bad-bg); }
+.judge-summary { margin: 8px 0 10px; color: var(--ink-2); }
+.judge-metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.judge-metrics > div { min-width: 0; padding: 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); }
+.judge-metrics dt { font-size: 0.78rem; font-weight: 700; color: var(--ink-2); }
+.judge-metrics dd { margin: 3px 0 0; font-weight: 700; font-size: 0.92rem; overflow-wrap: anywhere; }
+.judge-checks { list-style: none; display: grid; gap: 4px; margin: 10px 0 0; padding: 0; }
+.judge-checks li { display: flex; gap: 8px; align-items: baseline; font-size: 0.9rem; }
+.judge-check-mark { min-width: 4.5em; font-weight: 700; }
+.judge-checks .is-pass .judge-check-mark { color: var(--ok-ink); }
+.judge-checks .is-fail .judge-check-mark { color: var(--bad-ink); }
+
 .empty { color: var(--ink-2); padding: 24px 0; }
 .result-head { border-bottom: 1px solid var(--rule); padding-bottom: 12px; margin-bottom: 16px; }
 .mode-badge { display: inline-block; padding: 6px 12px; border-radius: 6px; font-weight: 700; font-size: 0.95rem; margin-bottom: 8px; }
@@ -201,7 +236,8 @@ textarea { width: 100%; resize: vertical; line-height: 1.5; font-size: 0.98rem; 
 .is-fail .st-mark { color: var(--bad-ink); }
 
 @media (max-width: 980px) {
-  .layout { grid-template-columns: minmax(0, 1fr); }
+  .layout, .judge-hero { grid-template-columns: minmax(0, 1fr); }
+  .judge-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 700px) {
@@ -214,6 +250,8 @@ textarea { width: 100%; resize: vertical; line-height: 1.5; font-size: 0.98rem; 
   .btn { width: 100%; }
   .sample-row .row, .ollama .row { justify-items: stretch; }
   .cite { min-height: 44px; min-width: 44px; padding: 6px 12px; }
+  .judge-metrics { grid-template-columns: minmax(0, 1fr); }
+  .btn-judge { max-width: none; }
   .ollama { padding-left: 0; }
 }
 
