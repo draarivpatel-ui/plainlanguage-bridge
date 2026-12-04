@@ -43,15 +43,14 @@ test('zero em dashes and en dashes in any text file', () => {
 });
 
 test('zero private paths, personal emails or home details', () => {
-  const needles = ['/Us' + 'ers/', 'gm' + 'ail.com', 'Tan' + 'yard', 'prorob' + 'lox', 'devin' + '@', 'aaloo' + 'patel'];
-  // The public GitHub handle is allowed; the bare home-folder name is not.
-  const homeName = new RegExp('(?<!dr)' + 'aariv' + 'patel(?!-ui)');
+  const needles = ['/Us' + 'ers/', 'C:\\Us' + 'ers\\', 'gm' + 'ail.com', 'yah' + 'oo.com', 'out' + 'look.com'];
+  const homePath = /\/(?:Users|home)\/[a-zA-Z0-9._-]+\//;
   for (const f of FILES) {
     const text = read(f);
     for (const n of needles) assert.ok(!text.includes(n), `${rel(f)} contains a private marker`);
-    assert.ok(!homeName.test(text), `${rel(f)} contains the home folder name`);
+    assert.ok(!homePath.test(text), `${rel(f)} contains a local home path`);
   }
-  assert.ok(homeName.test('/home/' + 'aariv' + 'patel/x') && !homeName.test('dr' + 'aariv' + 'patel-ui'), 'probe');
+  assert.ok(homePath.test('/ho' + 'me/sampleuser/x') && !homePath.test('https://github.com/example/repo'), 'probe');
 });
 
 test('no HTML string sinks in page code', () => {
