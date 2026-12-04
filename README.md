@@ -2,6 +2,10 @@
 
 A privacy-first reading aid that turns dense public school and community notices into plain English or Spanish, and ties every claim it shows to the exact sentence in the original notice.
 
+- **Live Demo:** [https://aariv.xyz/plainlanguage-bridge/](https://aariv.xyz/plainlanguage-bridge/)
+- **Repository:** [https://github.com/draarivpatel-ui/plainlanguage-bridge](https://github.com/draarivpatel-ui/plainlanguage-bridge)
+- **Devpost submission draft:** [`DEVPOST_SUBMISSION.md`](DEVPOST_SUBMISSION.md)
+
 Families often miss a deadline, a form or a free service because an official notice is long, formal, or only in one language. PlainLanguage Bridge reads a pasted notice and returns:
 
 1. A short plain-language summary.
@@ -11,7 +15,7 @@ Families often miss a deadline, a form or a free service because an official not
 
 Every item carries a `Source S#` badge. Clicking it highlights that sentence in the numbered original. The banner `Check the original notice before acting. Simplifications are reading aids, not official district or legal advice.` stays on screen and on paper.
 
-## Run it
+## Quick start
 
 No install, no build, no dependencies. Node 20 or newer to serve the page and run the unit tests; Node 22 or newer for the browser audit, which uses the built-in `WebSocket`.
 
@@ -53,7 +57,7 @@ A failed, unreachable or malformed model run shows an error and nothing else. Th
 
 `js/samples.mjs` holds 8 public-domain-style notices written for this project: school immunization and enrollment, a weather and bus update, a free and reduced meals flyer, a library teen coding workshop, a science fair safety checklist, an immunization clinic consent notice, a course selection timeline, and a flood preparation flyer. Every place, school and office is invented, phone numbers use the 555-01xx fiction range and emails use example.org. Each sample lists the deadlines, contacts, documents and missing details a correct reading must find, and the test suite checks the baseline against them in both languages. Tests also mutate a sample's date and contact to prove the output follows the text rather than a stored answer.
 
-## Tests
+## Verification
 
 ```
 node --test --test-concurrency=1 tests/*.test.mjs
